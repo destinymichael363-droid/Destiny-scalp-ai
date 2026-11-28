@@ -350,26 +350,307 @@ def render_chart() -> None:
                                  line_color="#F23645" if s["direction"] == -1 else "#089981",
                                  annotation_text=s["kind"].upper(), annotation_position="left",
                                  row=1, col=1)
+# ============================================================
+# CHART
+# ============================================================
+
+def _empty(msg: str) -> go.Figure:
+    fig = go.Figure()
+    fig.update_layout(
+        template="plotly_dark",
+        height=600,
+        paper_bgcolor="#0e1117",
+        plot_bgcolor="#0e1117",
+        annotations=[dict(
+            text=msg, x=0.5, y=0.5, xref="paper", yref="paper",
+            showarrow=False, font=dict(size=16, color="#d1d4dc"),
+        )],
+    )
+    return fig
+
+
+def _candles(df: pd.DataFrame, title: str) -> go.Figure:
+    """Base candlestick + volume chart with thick, visible candles."""
+    fig = make_subplots(
+        rows=2, cols=1, shared_xaxes=True,
+        row_heights=[0.78, 0.22],
+        vertical_spacing=0.03,
+    )
+
+    fig.add_trace(
+        go.Candlestick(
+            x=df.index,
+            open=df["Open"], high=df["High"],
+            low=df["Low"], close=df["Close"],
+            increasing=dict(
+                line=dict(color="#26a69a", width=1.5),
+                fillcolor="#26a69a",
+            ),
+            decreasing=dict(
+                line=dict(color="#ef5350", width=1.5),
+                fillcolor="#ef5350",
+            ),
+            name="Price",
+            showlegend=False,
+        ),
+        row=1, col=1,
+    )
+
+    colors = [
+        "#26a69a" if c >= o else "#ef5350"
+        for o, c in zip(df["Open"], df["Close"])
+    ]
+    fig.add_trace(
+        go.Bar(
+            x=df.index, y=df["Volume"],
+            marker_color=colors,
+            marker_line_width=0,
+            showlegend=False, opacity=0.5,
+        ),
+        row=2, col=1,
+    )
+
+    fig.update_layout(
+        template="plotly_dark",
+        height=750,
+        title=dict(text=f"<b>{title}</b>", font=dict(size=15, color="#d1d4dc"), x=0.01),
+        paper_bgcolor="#0e1117",
+        plot_bgcolor="#0e1117",
+        xaxis_rangeslider_visible=False,
+        margin=dict(l=10, r=10, t=40, b=10),
+        hovermode="x unified",
+        dragmode="pan",
+    )
+
+    fig.update_xaxes(gridcolor="#1f2530", zeroline=False, linecolor="#1f2530",
+                    tickfont=dict(color="#d1d4dc"))
+    fig.update_yaxes(gridcolor="#1f2530", zeroline=False, linecolor="#1f2530",
+                    tickfont=dict(color="#d1d4dc"), side="right")
+
+    return fig
+
+
+def _add_zone_box(fig, low, high, label, color, opacity=0.15):
+    """
+    Draw a visible zone box with a label on the right.
+
+    color: hex string like "#9C27B0"
+    """
+    # Convert hex to rgba for fillcolor
+    r = int(color[1:3], 16)
+    g = int(color[3:5], 16)
+    b = int(color[5:7], 16)
+    fill = f"rgba({r},{g},{b},{opacity})"
+    border = f"rgba({r},{g},{b},0.9)"
+
+    fig.add_hrect(
+        y0=low, y1=high,
+        fillcolor=fill,
+        line=dict(color=border, width=2),
+        layer="below",
+        row=1, col=1,
+    )
+    # Label on the right edge, vertically centered in the zone
+    fig.add_annotation(
+        x=1.0, y=(low + high) / 2.0,
+        xref="paper", yref="y",
+        text=label,
+        showarrow=False,
+        xanchor="left", yanchor="middle",
+        font=dict(size=10, color=border),
+        bgcolor="rgba(0,0,0,0.7)",
+        borderpad=3,
+        row=1, col=1,
+    )
+
+
+def _add_hline(fig, y, label, color, dash="dash", width=2):
+    """Horizontal line with a label on the right edge."""
+    fig.add_hline(
+        y=y,
+        line=dict(color=color, width=width, dash=dash),
+        layer="above",
+        row=1, col=1,
+    )
+    fig.add_annotation(
+        x=1.0, y=y,
+        xref="paper", yref="y",
+        text=f"{label} {y:.5g}",
+        showarrow=False,
+        xanchor="left", yanchor="middle",
+        font=dict(size=10, color=color),
+        bgcolor="rgba(0,0,0,0.7)",
+        borderpad=3,
+        row=1, col=1,
+    )
+
+
+def _add_swing_markers(fig, df, strength=5, color_up="#26a69a", color_down="#ef5350"):
+    """Mark confirmed swing highs (▼) and lows (▲) with small circles."""
+    from strategy import _find_pivots
+    highs, lows = _find_pivots(df, strength)
+    if not highs and not lows:
+        return
+
+    if highs:
+        h_idx = [i for i, _ in highs]
+        h_px = [p for _, p in highs]
+        h_ts = [df.index[i] for i in h_idx]
+        fig.add_trace(
+            go.Scatter(
+                x=h_ts, y=h_px,
+                mode="markers",
+                marker=dict(symbol="circle-open", size=10,
+                           color=color_down, line=dict(width=2)),
+                name="Swing High", showlegend=False,
+                hovertemplate="Swing High %{y:.5g}<extra></extra>",
+            ),
+            row=1, col=1,
+        )
+
+    if lows:
+        l_idx = [i for i, _ in lows]
+        l_px = [p for _, p in lows]
+        l_ts = [df.index[i] for i in l_idx]
+        fig.add_trace(
+            go.Scatter(
+                x=l_ts, y=l_px,
+                mode="markers",
+                marker=dict(symbol="circle-open", size=10,
+                           color=color_up, line=dict(width=2)),
+                name="Swing Low", showlegend=False,
+                hovertemplate="Swing Low %{y:.5g}<extra></extra>",
+            ),
+            row=1, col=1,
+        )
+
+
+def _add_trade_levels(fig, entry, sl, tp, direction):
+    """Draw entry/SL/TP lines for an active trade."""
+    _add_hline(fig, entry, "Entry", "#facc15", dash="solid", width=2)
+    _add_hline(fig, sl, "SL", "#ef5350", dash="dash", width=2)
+    _add_hline(fig, tp, "TP", "#26a69a", dash="dash", width=2)
+
+
+def render_chart() -> None:
+    st.subheader("Chart")
+
+    if not STRATEGY_OK:
+        st.error("Strategy module unavailable.")
+        return
+
+    symbol_names = [n for n, _ in WATCHLIST]
+    c1, c2, c3 = st.columns([2, 2, 2])
+    with c1:
+        display = st.selectbox("Symbol", symbol_names)
+    with c2:
+        tf = st.selectbox("Timeframe", ["4H", "1H", "15M", "5M"], index=1)
+    with c3:
+        show_trade = st.checkbox("Show active trade", value=True)
+
+    symbol = dict(WATCHLIST)[display]
+
+    with st.spinner(f"Loading {display} {tf}..."):
+        try:
+            df = fetch_ohlcv(symbol, tf)
+        except Exception as exc:
+            st.error(f"fetch failed: {exc}")
+            return
+
+    if df is None or df.empty:
+        st.error(f"No data for {display} {tf}")
+        return
+
+    # Keep last 300 bars for clarity
+    df_plot = df.tail(300) if len(df) > 300 else df
+
+    title = f"{display} — {tf} — {len(df)} bars — last {df['Close'].iloc[-1]:.5g}"
+    fig = _candles(df_plot, title)
+
+    # ---- Overlays ----
+    if tf == "4H":
+        # 4H major areas
+        try:
+            zones = detect_4h_area(df)
+            for z in zones:
+                label = "4H Major High" if z.kind == "4h_high" else "4H Major Low"
+                _add_zone_box(fig, z.low, z.high, label, "#9C27B0", opacity=0.15)
         except Exception:
             pass
+        # Mark swings
+        try:
+            _add_swing_markers(fig, df_plot, strength=5)
+        except Exception:
+            pass
+
+    elif tf == "1H":
+        # Premium/discount boxes
+        try:
+            pd_range = detect_premium_discount(df)
+            if pd_range:
+                mid = pd_range["mid"]
+                _add_zone_box(fig, mid, pd_range["high"], "PREMIUM", "#F23645", opacity=0.12)
+                _add_zone_box(fig, pd_range["low"], mid, "DISCOUNT", "#089981", opacity=0.12)
+                _add_hline(fig, mid, "50%", "#ffffff", dash="dot", width=1)
+        except Exception:
+            pass
+        # Mark swings
+        try:
+            _add_swing_markers(fig, df_plot, strength=5)
+        except Exception:
+            pass
+
+    elif tf == "15M":
+        # Liquidity sweep markers
+        try:
+            frames = fetch_all_timeframes(symbol)
+            if all(not f.empty for f in frames.values()):
+                area = detect_4h_area(frames["4H"])
+                pdr = detect_premium_discount(frames["1H"])
+                sweeps = detect_valid_sweeps(df, area, pdr)
+                for s in sweeps[-15:]:
+                    color = "#F23645" if s["direction"] == -1 else "#089981"
+                    label = "SSL Swept" if s["direction"] == -1 else "BSL Swept"
+                    _add_hline(fig, s["level"], label, color, dash="dot", width=1)
+        except Exception:
+            pass
+        # Mark swings with sweep pivot strength
+        try:
+            _add_swing_markers(fig, df_plot, strength=SWEEP_PIVOT_STRENGTH)
+        except Exception:
+            pass
+
     elif tf == "5M":
+        # OB + FVG boxes
         try:
             setup = detect_5m_setup(df)
             if setup:
-                fig.add_hrect(y0=setup["ob_low"], y1=setup["ob_high"],
-                             fillcolor="rgba(8,153,129,0.12)" if setup["direction"] == 1 else "rgba(242,54,69,0.12)",
-                             line_width=1, annotation_text="OB", annotation_position="right",
-                             row=1, col=1)
-                fig.add_hrect(y0=setup["fvg_low"], y1=setup["fvg_high"],
-                             fillcolor="rgba(0,188,212,0.12)",
-                             line_width=1, annotation_text="FVG", annotation_position="left",
-                             row=1, col=1)
+                ob_color = "#089981" if setup["direction"] == 1 else "#F23645"
+                _add_zone_box(fig, setup["ob_low"], setup["ob_high"], "5M OB", ob_color, opacity=0.20)
+                _add_zone_box(fig, setup["fvg_low"], setup["fvg_high"], "5M FVG", "#00BCD4", opacity=0.20)
+                # BOS level line
+                _add_hline(fig, setup["bos_level"], "BOS", "#2196F3", dash="dash", width=1)
+        except Exception:
+            pass
+
+    # ---- Active trade levels ----
+    if show_trade and BROKER_OK:
+        try:
+            with account_lock(st.session_state.username):
+                acct = load_account(st.session_state.username)
+            # Find an open position for this symbol
+            for pos in acct.positions:
+                if pos.symbol == symbol:
+                    _add_trade_levels(fig, pos.entry_price, pos.stop_loss, pos.take_profit, pos.side)
+                    break
         except Exception:
             pass
 
     st.plotly_chart(fig, use_container_width=True)
-    st.caption(f"{len(df)} bars · last close {df['Close'].iloc[-1]:.5g} · at {df.index[-1]}")
-
+    st.caption(
+        f"{len(df)} bars total · showing last {len(df_plot)} · "
+        f"last close {df['Close'].iloc[-1]:.5g} · at {df.index[-1]}"
+              )
 
 # ============================================================
 # SIGNALS
