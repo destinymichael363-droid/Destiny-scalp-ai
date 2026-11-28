@@ -1,6 +1,7 @@
 """
 config.py — DESTINY SCALP
-Multi-timeframe day-trading AI (1H → 15M → 5M).
+Multi-timeframe day-trading AI (4H → 1H → 15M → 5M).
+Matches the final Pine strategy exactly.
 """
 
 from __future__ import annotations
@@ -10,12 +11,11 @@ from __future__ import annotations
 # ============================================================
 
 APP_NAME = "DESTINY SCALP"
-STRATEGY_VERSION = "1.0"
+STRATEGY_VERSION = "2.0"  # bumped to match Pine logic
 
 # ============================================================
-# WATCHLIST (2 pairs — Gold + BTC)
+# WATCHLIST (2 pairs)
 # ============================================================
-# (display_name, yfinance_ticker)
 
 WATCHLIST: list[tuple[str, str]] = [
     ("Gold", "GC=F"),
@@ -26,60 +26,75 @@ WATCHLIST: list[tuple[str, str]] = [
 # TIMEFRAMES
 # ============================================================
 
-BIAS_TF = "1H"       # higher timeframe: direction
-SWEEP_TF = "15M"     # mid timeframe: liquidity sweep
-SETUP_TF = "5M"      # entry timeframe: BOS + OB + FVG
+TF_4H = "4H"    # major area of interest
+TF_1H = "1H"    # bias + premium/discount
+TF_15M = "15M"  # valid liquidity sweep
+TF_5M = "5M"    # BOS + OB + FVG setup
 
-# yfinance mapping
 INTERVAL_MAP = {
-    "1H":  {"interval": "1h",  "period": "60d",  "resample": False},
-    "15M": {"interval": "15m", "period": "30d",  "resample": False},
-    "5M":  {"interval": "5m",  "period": "30d",  "resample": False},
+    "4H":  {"interval": "1h", "period": "120d", "resample": True,  "resample_rule": "4h"},
+    "1H":  {"interval": "1h", "period": "60d",  "resample": False},
+    "15M": {"interval": "15m", "period": "30d", "resample": False},
+    "5M":  {"interval": "5m",  "period": "30d", "resample": False},
 }
 
-# Bar length in minutes (used for forming-bar detection)
 TF_MINUTES = {
+    "4H": 240,
     "1H": 60,
     "15M": 15,
     "5M": 5,
 }
 
 # ============================================================
-# STRATEGY PARAMETERS
+# 4H — MAJOR AREA OF INTEREST
 # ============================================================
 
-# 1H bias detection
-PIVOT_LENGTH = 5                 # bars on each side for a confirmed pivot
-PREMIUM_DISCOUNT_LOOKBACK = 100  # 1H bars for range calc
+PIVOT_4H_LENGTH = 5          # bars on each side for 4H pivot
+AREA_4H_ATR_BUFFER = 0.30    # 4H zone = level ± this × ATR
 
-# 15M liquidity sweep
-SWEEP_PIVOT_STRENGTH = 8         # 15M bars each side (higher = only major swings)
+# ============================================================
+# 1H — BIAS + PREMIUM/DISCOUNT
+# ============================================================
+
+PIVOT_1H_LENGTH = 5          # bars on each side for 1H pivot
+# NOTE: premium/discount is from the last 1H swing high/low,
+# NOT a 100-bar lookback. No lookback setting needed.
+
+# ============================================================
+# 15M — LIQUIDITY SWEEP
+# ============================================================
+
+SWEEP_PIVOT_STRENGTH = 8         # 15M bars each side (higher = major swings)
 SWEEP_MIN_PENETRATION_ATR = 0.15 # wick must pierce by this × ATR
-SWEEP_LOOKBACK_1H_BARS = 12      # sweep must be within N 1H bars of setup
+SWEEP_LOOKBACK_1H_BARS = 12      # sweep within N 1H bars
+SWEEP_ZONE_ATR_BUFFER = 0.50     # sweep must be within this × ATR of 1H/4H zone
 
-# 5M setup
-DISPLACEMENT_ATR_MULT = 0.80     # body must be ≥ this × ATR
-OB_RANGE_ATR_MULT = 0.35         # OB candle range ≥ this × ATR
-FVG_SIZE_ATR_MULT = 0.20         # FVG gap ≥ this × ATR
+# ============================================================
+# 5M — SETUP
+# ============================================================
+
+DISPLACEMENT_ATR_MULT = 0.80
+OB_RANGE_ATR_MULT = 0.35
+FVG_SIZE_ATR_MULT = 0.20
 ATR_LENGTH = 14
 
 # ============================================================
 # RISK & EXECUTION
 # ============================================================
 
-RR_TARGET = 3.0                  # 1:3 risk-reward
-SL_ATR_BUFFER = 0.15             # SL = OB edge - this × ATR
+RR_TARGET = 3.0
+SL_ATR_BUFFER = 0.15
 MAX_TRADES_PER_DAY = 3
-DEFAULT_RISK_PCT = 2.0           # % of balance per trade
-USE_RETEST_ENTRY = True          # limit order at OB 50%, not chase
+DEFAULT_RISK_PCT = 2.0
+USE_RETEST_ENTRY = True
 
 # ============================================================
-# SESSION FILTER (London + NY overlap)
+# SESSION FILTER
 # ============================================================
 
 USE_SESSION_FILTER = True
-SESSION_START_UTC = 7            # 07:00 UTC = 08:00 Lagos
-SESSION_END_UTC = 16             # 16:00 UTC = 17:00 Lagos
+SESSION_START_UTC = 7
+SESSION_END_UTC = 16
 
 # ============================================================
 # VIRTUAL ACCOUNT
@@ -94,7 +109,7 @@ MAX_RISK_PCT_PER_TRADE = 5.0
 MAX_CLOSED_LOG = 500
 
 # ============================================================
-# SUPABASE (same project as old AI, different tables)
+# SUPABASE
 # ============================================================
 
 SUPABASE_ACCOUNTS_TABLE = "scalp_accounts"
@@ -105,7 +120,7 @@ SUPABASE_STATE_TABLE = "scalp_state"
 # ============================================================
 
 MAX_SIGNALS = 25
-POLL_INTERVAL_SEC = 60           # scan every minute; worker checks 5M closes
+POLL_INTERVAL_SEC = 60
 
 # ============================================================
 # OHLCV COLUMNS
