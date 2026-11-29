@@ -6,11 +6,6 @@ Dashboard:
     1H  -> Bias + Premium/Discount
     15M -> Valid Liquidity Sweep
     5M  -> BOS + Displacement + OB + FVG
-
-Market data:
-    Twelve Data
-    XAU/USD
-    BTC/USD
 """
 
 from __future__ import annotations
@@ -66,8 +61,6 @@ except Exception:
 
 try:
     from strategy import (
-        _find_pivots,
-        analyze_market,
         detect_1h_bias,
         detect_4h_area,
         detect_5m_setup,
@@ -100,6 +93,13 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _cached_timeframes(symbol: str, closed_only: bool = True) -> dict[str, pd.DataFrame]:
+    """Cache multi-timeframe candles for 60s so switching pages does not re-download."""
+    return fetch_all_timeframes(symbol, closed_only=closed_only)
+
 
 DEFAULTS = {
     "username": "default",
@@ -147,6 +147,10 @@ st.session_state.symbol = st.sidebar.selectbox(
         else 0
     ),
 )
+
+if st.sidebar.button("Refresh Market Data", width="stretch"):
+    _cached_timeframes.clear()
+    st.rerun()
 
 username = st.sidebar.text_input(
     "Account username",
@@ -567,7 +571,7 @@ def render_account():
                 for pos in positions
             ]
             if rows:
-                st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
     except Exception as exc:
         st.error(f"Account error: {exc}")
@@ -591,7 +595,7 @@ def render_dashboard():
     st.subheader(f"{st.session_state.symbol} market")
 
     try:
-        frames = fetch_all_timeframes(st.session_state.symbol, closed_only=True)
+        frames = _cached_timeframes(st.session_state.symbol, closed_only=True)
         if "5M" not in frames or frames["5M"].empty:
             st.error("No 5M market data.")
             return
@@ -608,7 +612,7 @@ def render_dashboard():
         fig = build_chart(frames, st.session_state.symbol)
         st.plotly_chart(
             fig,
-            use_container_width=True,
+            width="stretch",
             config={"scrollZoom": True, "displaylogo": False},
         )
 
@@ -628,11 +632,11 @@ def render_chart_page():
         )
 
     try:
-        frames = fetch_all_timeframes(st.session_state.symbol, closed_only=True)
+        frames = _cached_timeframes(st.session_state.symbol, closed_only=True)
         fig = build_chart(frames, st.session_state.symbol)
         st.plotly_chart(
             fig,
-            use_container_width=True,
+            width="stretch",
             config={"scrollZoom": True, "displaylogo": False},
         )
 
@@ -673,7 +677,7 @@ def render_signals():
         for signal in reversed(signals)
     ]
 
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
 
 def render_backtest():
@@ -694,9 +698,9 @@ def render_backtest():
                 st.json(result_summary(result))
                 trades_df = trades_to_dataframe(result)
                 if not trades_df.empty:
-                    st.dataframe(trades_df, use_container_width=True, hide_index=True)
+                    st.dataframe(trades_df, width="stretch", hide_index=True)
             elif isinstance(result, pd.DataFrame):
-                st.dataframe(result, use_container_width=True, hide_index=True)
+                st.dataframe(result, width="stretch", hide_index=True)
             elif isinstance(result, dict):
                 st.json(result)
             else:
@@ -726,13 +730,12 @@ def render_settings():
     )
 
     st.divider()
-    st.subheader("Railway environment")
-    st.caption("Required server-side variables:")
+    st.subheader("Railway / Cloud environment")
+    st.caption("Optional environment variables (only needed if using Supabase):")
     st.code(
-        "TWELVE_DATA_API_KEY\nSUPABASE_URL\nSUPABASE_SERVICE_KEY",
+        "SUPABASE_URL\nSUPABASE_SERVICE_KEY",
         language="text",
     )
-    st.warning("Never place API keys or Supabase service keys directly in this file.")
 
 
 if current_page == "Dashboard":
