@@ -54,10 +54,12 @@ def _utc_now_str() -> str:
 
 def _supabase_config() -> tuple[str, str]:
     url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    secret = os.getenv("SUPABASE_SECRET_KEY", "").strip()
     service = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
     generic = os.getenv("SUPABASE_KEY", "").strip()
     anon = os.getenv("SUPABASE_ANON_KEY", "").strip()
-    return url, (service or generic or anon)
+
+    return url, (secret or service or generic or anon)
 
 
 def _supabase_save_state(state: dict) -> None:
@@ -70,7 +72,6 @@ def _supabase_save_state(state: dict) -> None:
         data=body,
         headers={
             "apikey": key,
-            "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
             "Accept": "application/json",
             "Prefer": "resolution=merge-duplicates",
