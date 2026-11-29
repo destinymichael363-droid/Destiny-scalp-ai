@@ -1,5 +1,16 @@
 """
-app.py — DESTINY SCALP Streamlit UI.
+app.py — DESTINY SCALP Streamlit UI
+
+Dashboard:
+    4H  → Major Area of Interest
+    1H  → Bias + Premium/Discount
+    15M → Valid Liquidity Sweep
+    5M  → BOS + Displacement + OB + FVG
+
+Market data:
+    Twelve Data
+    XAU/USD
+    BTC/USD
 """
 
 from __future__ import annotations
@@ -16,20 +27,28 @@ from plotly.subplots import make_subplots
 
 from config import (
     APP_NAME,
+    ATR_LENGTH,
+    DATA_SOURCE_NAME,
     DEFAULT_RISK_PCT,
+    GOLD_SYMBOL,
+    MAX_SIGNALS,
+    MAX_TRADES_PER_DAY,
     RR_TARGET,
     SESSION_END_UTC,
     SESSION_START_UTC,
     SWEEP_PIVOT_STRENGTH,
-    SWEEP_ZONE_ATR_BUFFER,
-    ATR_LENGTH,
     WATCHLIST,
 )
+
+# ============================================================
+# LOGGING
+# ============================================================
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
+
 log = logging.getLogger("scalp_app")
 
 
@@ -38,34 +57,49 @@ log = logging.getLogger("scalp_app")
 # ============================================================
 
 try:
-    from broker import load_account, account_lock, save_account
+    from broker import (
+        account_lock,
+        load_account,
+        save_account,
+    )
+
     BROKER_OK = True
 except Exception:
     BROKER_OK = False
+    log.exception("Broker import failed")
+
 
 try:
     import worker as worker_module
+
     WORKER_OK = True
 except Exception:
     WORKER_OK = False
+    log.exception("Worker import failed")
+
 
 try:
-    from data_loader import fetch_ohlcv, fetch_all_timeframes
+    from data_loader import fetch_all_timeframes
+
     from strategy import (
         detect_4h_area,
         detect_1h_bias,
         detect_premium_discount,
         detect_valid_sweeps,
         detect_5m_setup,
+        find_active_5m_setup,
         _find_pivots,
     )
+
     STRATEGY_OK = True
-except Exception as exc:
-    log.exception("strategy import failed")
+except Exception:
     STRATEGY_OK = False
+    log.exception("Strategy/data imports failed")
+
 
 try:
     from backtest import run_backtest
+
     BACKTEST_OK = True
 except Exception:
     BACKTEST_OK = False
@@ -90,23 +124,31 @@ st.set_page_config(
 DEFAULTS = {
     "username": "default",
     "page": "Dashboard",
-    "chart_bars": 1000,
+    "symbol": GOLD_SYMBOL,
+    "chart_bars": 500,
 }
 
-for k, v in DEFAULTS.items():
-    if k not in st.session_state:
-        st.session_state[k] = v
+for key, value in DEFAULTS.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
 
 
 # ============================================================
 # SIDEBAR
 # ============================================================
 
-PAGES = ["Dashboard", "Chart", "Signals", "Backtest", "Settings"]
+PAGES = [
+    "Dashboard",
+    "Chart",
+    "Signals",
+    "Backtest",
+    "Settings",
+]
 
-current = st.session_state.page
-if current not in PAGES:
-    current = "Dashboard"
+current_page = st.session_state.page
+
+if current_page not in PAGES:
+    current_page = "Dashboard"
 
 st.sidebar.title(f"⚡ {APP_NAME}")
 st.sidebar.caption("4H → 1H → 15M → 5M Cascade")
@@ -115,17 +157,37 @@ st.sidebar.divider()
 st.session_state.page = st.sidebar.radio(
     "Navigation",
     PAGES,
-    index=PAGES.index(current),
+    index=PAGES.index(current_page),
 )
 
 st.sidebar.divider()
+
+symbol_options = [
+    symbol
+    for _, symbol in WATCHLIST
+]
+
+st.session_state.symbol = st.sidebar.selectbox(
+    "Market",
+    symbol_options,
+    index=(
+        symbol_options.index(
+            st.session_state.symbol
+        )
+        if st.session_state.symbol in symbol_options
+        else 0
+    ),
+)
 
 username = st.sidebar.text_input(
     "Account username",
     value=st.session_state.username,
 )
 
-st.session_state.username = username.strip() or "default"
+st.session_state.username = (
+    username.strip()
+    or "default"
+)
 
 st.sidebar.caption(
     f"Logged in as: **{st.session_state.username}**"
@@ -134,14 +196,29 @@ st.sidebar.caption(
 st.sidebar.divider()
 
 st.sidebar.caption(
-    f"Session: {SESSION_START_UTC}:00–{SESSION_END_UTC}:00 UTC\n\n"
-    f"RR target: 1:{RR_TARGET}"
+    f"Session: {SESSION_START_UTC}:00–"
+    f"{SESSION_END_UTC}:00 UTC"
+)
+
+st.sidebar.caption(
+    f"Target: 1:{RR_TARGET}"
+)
+
+st.sidebar.caption(
+    f"Max trades/day: {MAX_TRADES_PER_DAY}"
 )
 
 current_page = st.session_state.page
 
-st.title(f"⚡ {APP_NAME} — {current_page}")
-st.caption("Multi-timeframe day-trading AI")
+st.title(
+    f"⚡ {APP_NAME} — {current_page}"
+)
+
+st.caption(
+    f"{DATA_SOURCE_NAME} • "
+    f"Multi-timeframe day-trading engine"
+)
+
 st.divider()
 
 
@@ -149,17 +226,27 @@ st.divider()
 # STATE
 # ============================================================
 
-STATE_PATH = Path("data/scalp_state.json")
+STATE_PATH = Path(
+    "data/scalp_state.json"
+)
 
 
 def _load_state() -> dict:
     if STATE_PATH.exists():
         try:
-            return json.loads(
-                STATE_PATH.read_text(encoding="utf-8")
+            data = json.loads(
+                STATE_PATH.read_text(
+                    encoding="utf-8"
+                )
             )
+
+            if isinstance(data, dict):
+                return data
+
         except Exception:
-            pass
+            log.exception(
+                "Could not load worker state"
+            )
 
     return {
         "status": "idle",
@@ -167,6 +254,7 @@ def _load_state() -> dict:
         "signals": [],
         "warnings": [],
         "scanned": [],
+        "daily_trade_counts": {},
     }
 
 
@@ -174,61 +262,95 @@ def _load_state() -> dict:
 # DATA HELPERS
 # ============================================================
 
-def _normalize_df(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Make sure OHLCV is numeric, sorted, unique and timezone-safe.
-    """
+def _normalize_df(
+    df: pd.DataFrame,
+) -> pd.DataFrame:
+
     if df is None or df.empty:
         return pd.DataFrame()
 
     df = df.copy()
 
-    if isinstance(df.columns, pd.MultiIndex):
+    if isinstance(
+        df.columns,
+        pd.MultiIndex,
+    ):
         df.columns = [
-            c[0] if isinstance(c, tuple) else c
+            c[0]
+            if isinstance(c, tuple)
+            else c
             for c in df.columns
         ]
 
-    required = ["Open", "High", "Low", "Close"]
+    required = [
+        "Open",
+        "High",
+        "Low",
+        "Close",
+    ]
 
-    for col in required:
-        if col not in df.columns:
-            return pd.DataFrame()
+    if any(
+        column not in df.columns
+        for column in required
+    ):
+        return pd.DataFrame()
 
     if "Volume" not in df.columns:
         df["Volume"] = 0.0
 
-    for col in ["Open", "High", "Low", "Close", "Volume"]:
-        df[col] = pd.to_numeric(
-            df[col],
+    for column in [
+        "Open",
+        "High",
+        "Low",
+        "Close",
+        "Volume",
+    ]:
+        df[column] = pd.to_numeric(
+            df[column],
             errors="coerce",
         )
 
     df = df.dropna(
-        subset=["Open", "High", "Low", "Close"]
+        subset=[
+            "Open",
+            "High",
+            "Low",
+            "Close",
+        ]
     )
 
-    df = df[~df.index.duplicated(keep="last")]
+    df = df[
+        ~df.index.duplicated(
+            keep="last"
+        )
+    ]
+
     df = df.sort_index()
 
     return df
 
 
-def _atr(df: pd.DataFrame, length: int = 14) -> float:
+def _atr(
+    df: pd.DataFrame,
+    length: int = ATR_LENGTH,
+) -> float:
+
     if df.empty or len(df) < 2:
         return 0.0
 
-    high = df["High"]
-    low = df["Low"]
-    close = df["Close"]
-
-    prev_close = close.shift(1)
+    previous_close = df["Close"].shift(1)
 
     tr = pd.concat(
         [
-            high - low,
-            (high - prev_close).abs(),
-            (low - prev_close).abs(),
+            df["High"] - df["Low"],
+            (
+                df["High"]
+                - previous_close
+            ).abs(),
+            (
+                df["Low"]
+                - previous_close
+            ).abs(),
         ],
         axis=1,
     ).max(axis=1)
@@ -241,17 +363,28 @@ def _atr(df: pd.DataFrame, length: int = 14) -> float:
 
     value = atr.iloc[-1]
 
-    if pd.isna(value):
-        return 0.0
+    return (
+        0.0
+        if pd.isna(value)
+        else float(value)
+    )
 
-    return float(value)
+
+def _safe_float(value):
+    try:
+        return float(value)
+    except Exception:
+        return None
 
 
 # ============================================================
-# FIGURE
+# EMPTY FIGURE
 # ============================================================
 
-def _empty(msg: str) -> go.Figure:
+def _empty(
+    message: str,
+) -> go.Figure:
+
     fig = go.Figure()
 
     fig.update_layout(
@@ -261,7 +394,7 @@ def _empty(msg: str) -> go.Figure:
         plot_bgcolor="#0e1117",
         annotations=[
             dict(
-                text=msg,
+                text=message,
                 x=0.5,
                 y=0.5,
                 xref="paper",
@@ -275,20 +408,34 @@ def _empty(msg: str) -> go.Figure:
     return fig
 
 
+# ============================================================
+# BASE CANDLE CHART
+# ============================================================
+
 def _candles(
     df: pd.DataFrame,
     title: str,
 ) -> go.Figure:
 
+    if df.empty:
+        return _empty(
+            "No market data available"
+        )
+
     fig = make_subplots(
         rows=2,
         cols=1,
         shared_xaxes=True,
-        row_heights=[0.82, 0.18],
+        row_heights=[
+            0.82,
+            0.18,
+        ],
         vertical_spacing=0.025,
     )
 
-    x = pd.to_datetime(df.index)
+    x = pd.to_datetime(
+        df.index
+    )
 
     fig.add_trace(
         go.Candlestick(
@@ -297,13 +444,13 @@ def _candles(
             high=df["High"],
             low=df["Low"],
             close=df["Close"],
+            name="Price",
             increasing=dict(
-                line=dict(width=1),
+                line=dict(width=1)
             ),
             decreasing=dict(
-                line=dict(width=1),
+                line=dict(width=1)
             ),
-            name="Price",
             showlegend=False,
         ),
         row=1,
@@ -311,8 +458,11 @@ def _candles(
     )
 
     volume_colors = [
-        "#26a69a" if c >= o else "#ef5350"
-        for o, c in zip(
+        "#26a69a"
+        if close >= open_
+        else "#ef5350"
+        for open_, close
+        in zip(
             df["Open"],
             df["Close"],
         )
@@ -323,8 +473,7 @@ def _candles(
             x=x,
             y=df["Volume"],
             marker_color=volume_colors,
-            marker_line_width=0,
-            opacity=0.45,
+            opacity=0.40,
             name="Volume",
             showlegend=False,
         ),
@@ -345,31 +494,23 @@ def _candles(
         xaxis_rangeslider_visible=False,
         margin=dict(
             l=10,
-            r=70,
-            t=45,
+            r=80,
+            t=50,
             b=10,
         ),
         hovermode="x unified",
         dragmode="pan",
-        showlegend=True,
-        legend=dict(
-            orientation="h",
-            y=1.02,
-            x=0,
-        ),
     )
 
     fig.update_xaxes(
         gridcolor="#1f2530",
         zeroline=False,
-        linecolor="#1f2530",
         rangeslider_visible=False,
     )
 
     fig.update_yaxes(
         gridcolor="#1f2530",
         zeroline=False,
-        linecolor="#1f2530",
         side="right",
     )
 
@@ -380,17 +521,39 @@ def _candles(
 # DRAWING HELPERS
 # ============================================================
 
-def _rgba(hex_color: str, opacity: float) -> str:
-    color = hex_color.replace("#", "")
+def _rgba(
+    hex_color: str,
+    opacity: float,
+) -> str:
+
+    color = hex_color.replace(
+        "#",
+        "",
+    )
 
     if len(color) != 6:
-        return f"rgba(128,128,128,{opacity})"
+        return (
+            f"rgba(128,128,128,{opacity})"
+        )
 
-    r = int(color[0:2], 16)
-    g = int(color[2:4], 16)
-    b = int(color[4:6], 16)
+    r = int(
+        color[0:2],
+        16,
+    )
 
-    return f"rgba({r},{g},{b},{opacity})"
+    g = int(
+        color[2:4],
+        16,
+    )
+
+    b = int(
+        color[4:6],
+        16,
+    )
+
+    return (
+        f"rgba({r},{g},{b},{opacity})"
+    )
 
 
 def _add_zone_box(
@@ -401,6 +564,7 @@ def _add_zone_box(
     color,
     opacity=0.15,
 ):
+
     low = float(low)
     high = float(high)
 
@@ -410,9 +574,15 @@ def _add_zone_box(
     fig.add_hrect(
         y0=low,
         y1=high,
-        fillcolor=_rgba(color, opacity),
+        fillcolor=_rgba(
+            color,
+            opacity,
+        ),
         line=dict(
-            color=_rgba(color, 0.9),
+            color=_rgba(
+                color,
+                0.9,
+            ),
             width=1.5,
         ),
         layer="below",
@@ -431,7 +601,7 @@ def _add_zone_box(
         yanchor="middle",
         font=dict(
             size=10,
-            color=_rgba(color, 1),
+            color=color,
         ),
         bgcolor="rgba(0,0,0,0.65)",
         borderpad=3,
@@ -448,6 +618,10 @@ def _add_hline(
     dash="dash",
     width=2,
 ):
+
+    if y is None:
+        return
+
     y = float(y)
 
     fig.add_hline(
@@ -482,95 +656,13 @@ def _add_hline(
     )
 
 
-def _add_swing_markers(
-    fig,
-    df,
-    strength=5,
-):
-    if df.empty:
-        return
-
-    try:
-        highs, lows = _find_pivots(
-            df,
-            strength,
-        )
-    except Exception:
-        return
-
-    if highs:
-        h_idx = [i for i, _ in highs]
-        h_px = [p for _, p in highs]
-
-        valid = [
-            i for i in h_idx
-            if 0 <= i < len(df)
-        ]
-
-        if valid:
-            h_px2 = [
-                h_px[n]
-                for n, i in enumerate(h_idx)
-                if i in valid
-            ]
-
-            fig.add_trace(
-                go.Scatter(
-                    x=[df.index[i] for i in valid],
-                    y=h_px2,
-                    mode="markers",
-                    marker=dict(
-                        symbol="cross-open",
-                        size=8,
-                        line=dict(width=2),
-                    ),
-                    name="Swing High",
-                    showlegend=False,
-                ),
-                row=1,
-                col=1,
-            )
-
-    if lows:
-        l_idx = [i for i, _ in lows]
-        l_px = [p for _, p in lows]
-
-        valid = [
-            i for i in l_idx
-            if 0 <= i < len(df)
-        ]
-
-        if valid:
-            l_px2 = [
-                l_px[n]
-                for n, i in enumerate(l_idx)
-                if i in valid
-            ]
-
-            fig.add_trace(
-                go.Scatter(
-                    x=[df.index[i] for i in valid],
-                    y=l_px2,
-                    mode="markers",
-                    marker=dict(
-                        symbol="cross-open",
-                        size=8,
-                        line=dict(width=2),
-                    ),
-                    name="Swing Low",
-                    showlegend=False,
-                ),
-                row=1,
-                col=1,
-            )
-
-
 def _add_trade_levels(
     fig,
     entry,
     sl,
     tp,
 ):
+
     _add_hline(
         fig,
         entry,
@@ -600,130 +692,717 @@ def _add_trade_levels(
 
 
 # ============================================================
-# 5M ACTIVE OB/FVG ENGINE FOR CHART
+# SWING MARKERS
 # ============================================================
 
-def _zone_invalidated(
+def _add_swing_markers(
+    fig,
+    df,
+    strength=5,
+):
+
+    if df.empty:
+        return
+
+    try:
+        highs, lows = _find_pivots(
+            df,
+            strength,
+        )
+    except Exception:
+        return
+
+    if highs:
+
+        x_values = []
+        y_values = []
+
+        for index, price in highs:
+
+            if (
+                0 <= index < len(df)
+            ):
+                x_values.append(
+                    df.index[index]
+                )
+                y_values.append(
+                    price
+                )
+
+        if x_values:
+
+            fig.add_trace(
+                go.Scatter(
+                    x=x_values,
+                    y=y_values,
+                    mode="markers",
+                    marker=dict(
+                        symbol="triangle-down",
+                        size=8,
+                    ),
+                    name="Swing High",
+                    showlegend=False,
+                ),
+                row=1,
+                col=1,
+            )
+
+    if lows:
+
+        x_values = []
+        y_values = []
+
+        for index, price in lows:
+
+            if (
+                0 <= index < len(df)
+            ):
+                x_values.append(
+                    df.index[index]
+                )
+                y_values.append(
+                    price
+                )
+
+        if x_values:
+
+            fig.add_trace(
+                go.Scatter(
+                    x=x_values,
+                    y=y_values,
+                    mode="markers",
+                    marker=dict(
+                        symbol="triangle-up",
+                        size=8,
+                    ),
+                    name="Swing Low",
+                    showlegend=False,
+                ),
+                row=1,
+                col=1,
+            )
+
+
+# ============================================================
+# ACTIVE 5M SETUP
+# ============================================================
+
+def _get_active_setup(
     df: pd.DataFrame,
-    start_i: int,
-    low: float,
-    high: float,
-    direction: int,
-) -> bool:
-    """
-    A bullish zone disappears after a CLOSED candle
-    closes below its lower boundary.
+):
 
-    A bearish zone disappears after a CLOSED candle
-    closes above its upper boundary.
-    """
+    if df.empty:
+        return None
 
-    if start_i >= len(df) - 1:
-        return False
-
-    future = df.iloc[start_i + 1 :]
-
-    if future.empty:
-        return False
-
-    if direction == 1:
-        return bool(
-            (future["Close"] < low).any()
+    try:
+        return find_active_5m_setup(
+            df
+        )
+    except Exception:
+        log.exception(
+            "find_active_5m_setup failed"
         )
 
-    return bool(
-        (future["Close"] > high).any()
-    )
+    return None
 
 
-def _find_active_5m_zones(
-    df: pd.DataFrame,
-    scan_bars: int = 500,
+# ============================================================
+# DRAW 5M OB / FVG
+# ============================================================
+
+def _draw_5m_setup(
+    fig,
+    setup,
 ):
-    """
-    Replays recent 5M bars through the existing strategy
-    and keeps the latest OB/FVG zones that have not been
-    invalidated by a confirmed closing price.
 
-    This does not alter the trading strategy itself.
-    It only gives the chart persistent zones.
-    """
+    if not setup:
+        return
 
-    if df.empty or len(df) < 30:
-        return None
-
-    start = max(
-        25,
-        len(df) - scan_bars,
+    direction = int(
+        setup.get(
+            "direction",
+            0,
+        )
     )
 
-    latest = None
+    # --------------------------------------------------------
+    # OB
+    # --------------------------------------------------------
 
-    # Replay only the recent section.
-    for i in range(start, len(df)):
-        prefix = df.iloc[: i + 1]
+    ob_low = _safe_float(
+        setup.get("ob_low")
+    )
+
+    ob_high = _safe_float(
+        setup.get("ob_high")
+    )
+
+    if (
+        ob_low is not None
+        and ob_high is not None
+    ):
+
+        active = setup.get(
+            "ob_active",
+            True,
+        )
+
+        if active:
+
+            _add_zone_box(
+                fig,
+                ob_low,
+                ob_high,
+                (
+                    "5M BULL OB"
+                    if direction == 1
+                    else "5M BEAR OB"
+                ),
+                (
+                    "#26a69a"
+                    if direction == 1
+                    else "#ef5350"
+                ),
+                0.16,
+            )
+
+    # --------------------------------------------------------
+    # FVG
+    # --------------------------------------------------------
+
+    fvg_low = _safe_float(
+        setup.get("fvg_low")
+    )
+
+    fvg_high = _safe_float(
+        setup.get("fvg_high")
+    )
+
+    if (
+        fvg_low is not None
+        and fvg_high is not None
+    ):
+
+        active = setup.get(
+            "fvg_active",
+            True,
+        )
+
+        if active:
+
+            _add_zone_box(
+                fig,
+                fvg_low,
+                fvg_high,
+                (
+                    "5M BULL FVG"
+                    if direction == 1
+                    else "5M BEAR FVG"
+                ),
+                (
+                    "#60a5fa"
+                    if direction == 1
+                    else "#f59e0b"
+                ),
+                0.12,
+            )
+
+    # --------------------------------------------------------
+    # BOS
+    # --------------------------------------------------------
+
+    bos = _safe_float(
+        setup.get("bos_level")
+    )
+
+    if bos is not None:
+
+        _add_hline(
+            fig,
+            bos,
+            "5M BOS",
+            "#a78bfa",
+            "dot",
+            1,
+        )
+
+
+# ============================================================
+# 4H AREA
+# ============================================================
+
+def _draw_4h_area(
+    fig,
+    area,
+):
+
+    if not area:
+        return
+
+    low = _safe_float(
+        area.get("low")
+        if isinstance(area, dict)
+        else getattr(
+            area,
+            "low",
+            None,
+        )
+    )
+
+    high = _safe_float(
+        area.get("high")
+        if isinstance(area, dict)
+        else getattr(
+            area,
+            "high",
+            None,
+        )
+    )
+
+    if (
+        low is None
+        or high is None
+    ):
+        return
+
+    _add_zone_box(
+        fig,
+        low,
+        high,
+        "4H AOI",
+        "#a78bfa",
+        0.12,
+    )
+
+
+# ============================================================
+# 1H PREMIUM / DISCOUNT
+# ============================================================
+
+def _draw_pd(
+    fig,
+    pd_zone,
+):
+
+    if not pd_zone:
+        return
+
+    low = _safe_float(
+        pd_zone.get("low")
+        if isinstance(pd_zone, dict)
+        else getattr(
+            pd_zone,
+            "low",
+            None,
+        )
+    )
+
+    high = _safe_float(
+        pd_zone.get("high")
+        if isinstance(pd_zone, dict)
+        else getattr(
+            pd_zone,
+            "high",
+            None,
+        )
+    )
+
+    if (
+        low is None
+        or high is None
+    ):
+        return
+
+    midpoint = (
+        low + high
+    ) / 2.0
+
+    _add_zone_box(
+        fig,
+        low,
+        midpoint,
+        "DISCOUNT",
+        "#26a69a",
+        0.06,
+    )
+
+    _add_zone_box(
+        fig,
+        midpoint,
+        high,
+        "PREMIUM",
+        "#ef5350",
+        0.06,
+    )
+
+    _add_hline(
+        fig,
+        midpoint,
+        "50%",
+        "#facc15",
+        "dot",
+        1,
+    )
+
+
+# ============================================================
+# 15M VALID LIQUIDITY
+# ============================================================
+
+def _draw_sweeps(
+    fig,
+    sweeps,
+):
+
+    if not sweeps:
+        return
+
+    for sweep in sweeps:
+
+        if isinstance(
+            sweep,
+            dict,
+        ):
+            price = _safe_float(
+                sweep.get(
+                    "price"
+                )
+            )
+
+            direction = int(
+                sweep.get(
+                    "direction",
+                    0,
+                )
+            )
+
+            label = sweep.get(
+                "label",
+                "LIQUIDITY",
+            )
+
+        else:
+            price = _safe_float(
+                getattr(
+                    sweep,
+                    "price",
+                    None,
+                )
+            )
+
+            direction = int(
+                getattr(
+                    sweep,
+                    "direction",
+                    0,
+                )
+            )
+
+            label = getattr(
+                sweep,
+                "label",
+                "LIQUIDITY",
+            )
+
+        if price is None:
+            continue
+
+        color = (
+            "#26a69a"
+            if direction == 1
+            else "#ef5350"
+        )
+
+        _add_hline(
+            fig,
+            price,
+            f"15M {label}",
+            color,
+            "dot",
+            1,
+        )
+
+
+# ============================================================
+# BUILD FULL MTF CHART
+# ============================================================
+
+def build_chart(
+    frames: dict,
+    symbol: str,
+):
+
+    df4h = _normalize_df(
+        frames.get("4H")
+    )
+
+    df1h = _normalize_df(
+        frames.get("1H")
+    )
+
+    df15 = _normalize_df(
+        frames.get("15M")
+    )
+
+    df5 = _normalize_df(
+        frames.get("5M")
+    )
+
+    if df5.empty:
+        return _empty(
+            "5M market data unavailable"
+        )
+
+    bars = int(
+        st.session_state.chart_bars
+    )
+
+    chart_df = df5.tail(
+        bars
+    )
+
+    fig = _candles(
+        chart_df,
+        f"{symbol} — 5M Execution Chart",
+    )
+
+    # --------------------------------------------------------
+    # 4H AOI
+    # --------------------------------------------------------
+
+    if not df4h.empty:
 
         try:
-            setup = detect_5m_setup(prefix)
-        except Exception:
-            continue
+            area = detect_4h_area(
+                df4h
+            )
 
-        if not setup:
-            continue
+            _draw_4h_area(
+                fig,
+                area,
+            )
+
+        except Exception:
+            log.exception(
+                "4H area drawing failed"
+            )
+
+    # --------------------------------------------------------
+    # 1H P/D
+    # --------------------------------------------------------
+
+    if not df1h.empty:
 
         try:
-            direction = int(setup["direction"])
+            pd_zone = (
+                detect_premium_discount(
+                    df1h
+                )
+            )
 
-            ob_low = float(setup["ob_low"])
-            ob_high = float(setup["ob_high"])
+            _draw_pd(
+                fig,
+                pd_zone,
+            )
 
-            fvg_low = float(setup["fvg_low"])
-            fvg_high = float(setup["fvg_high"])
-
-            bos_level = float(setup["bos_level"])
         except Exception:
-            continue
+            log.exception(
+                "Premium/discount drawing failed"
+            )
 
-        latest = {
-            "direction": direction,
-            "ob_low": min(ob_low, ob_high),
-            "ob_high": max(ob_low, ob_high),
-            "fvg_low": min(fvg_low, fvg_high),
-            "fvg_high": max(fvg_low, fvg_high),
-            "bos_level": bos_level,
-            "created_index": i,
-        }
+    # --------------------------------------------------------
+    # 15M liquidity sweeps
+    # --------------------------------------------------------
 
-    if latest is None:
-        return None
+    if not df15.empty:
 
-    created = latest["created_index"]
+        try:
+            sweeps = detect_valid_sweeps(
+                df15,
+                df4h,
+                df1h,
+            )
 
-    # Remove the setup if its zones were invalidated
-    # by a later CLOSED candle.
-    ob_invalid = _zone_invalidated(
-        df,
-        created,
-        latest["ob_low"],
-        latest["ob_high"],
-        latest["direction"],
+            _draw_sweeps(
+                fig,
+                sweeps,
+            )
+
+        except Exception:
+            log.exception(
+                "15M sweep drawing failed"
+            )
+
+    # --------------------------------------------------------
+    # 5M OB/FVG/BOS
+    # --------------------------------------------------------
+
+    try:
+
+        setup = _get_active_setup(
+            df5
+        )
+
+        _draw_5m_setup(
+            fig,
+            setup,
+        )
+
+    except Exception:
+        log.exception(
+            "5M setup drawing failed"
+        )
+
+    return fig
+
+
+# ============================================================
+# MARKET ANALYSIS
+# ============================================================
+
+def analyze_symbol(
+    symbol: str,
+):
+
+    if not STRATEGY_OK:
+        return None, None
+
+    frames = fetch_all_timeframes(
+        symbol,
+        closed_only=True,
     )
 
-    fvg_invalid = _zone_invalidated(
-        df,
-        created,
-        latest["fvg_low"],
-        latest["fvg_high"],
-        latest["direction"],
+    missing = [
+        tf
+        for tf, df in frames.items()
+        if df is None
+        or df.empty
+    ]
+
+    if missing:
+        return frames, (
+            f"Missing timeframe data: "
+            f"{', '.join(missing)}"
+        )
+
+    try:
+
+        from strategy import analyze_market
+
+        analysis = analyze_market(
+            symbol,
+            frames,
+        )
+
+        return frames, analysis
+
+    except Exception as exc:
+
+        log.exception(
+            "Market analysis failed"
+        )
+
+        return frames, (
+            f"Analysis error: {exc}"
+        )
+
+
+# ============================================================
+# ACCOUNT PANEL
+# ============================================================
+
+def render_account():
+
+    st.subheader("Virtual Account")
+
+    if not BROKER_OK:
+        st.warning(
+            "Broker module unavailable."
+        )
+        return
+
+    username = (
+        st.session_state.username
     )
 
-    latest["ob_active"] = not ob_invalid
-    latest["fvg_active"] = not fvg_invalid
+    try:
 
-    if not latest["ob_active"] and not latest["fvg_active"]:
-        return None
+        with account_lock(username):
+            account = load_account(
+                username
+            )
 
-    return latest
+        positions = getattr(
+            account,
+            "positions",
+            [],
+        )
+
+        balance = float(
+            getattr(
+                account,
+                "balance",
+                0.0,
+            )
+        )
+
+        equity = float(
+            getattr(
+                account,
+                "equity",
+                balance,
+            )
+        )
+
+        c1, c2, c3 = st.columns(3)
+
+        c1.metric(
+            "Balance",
+            f"${balance:,.2f}",
+        )
+
+        c2.metric(
+            "Equity",
+            f"${equity:,.2f}",
+        )
+
+        c3.metric(
+            "Open positions",
+            len(positions),
+        )
+
+        if positions:
+
+            rows = []
+
+            for position in positions:
+
+                if isinstance(
+                    position,
+                    dict,
+                ):
+                    rows.append(position)
+                else:
+                    rows.append(
+                        getattr(
+                            position,
+                            "__dict__",
+                            {},
+                        )
+                    )
+
+            if rows:
+                st.dataframe(
+                    pd.DataFrame(rows),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+    except Exception as exc:
+
+        st.error(
+            f"Account error: {exc}"
+        )
 
 
 # ============================================================
@@ -731,40 +1410,509 @@ def _find_active_5m_zones(
 # ============================================================
 
 def render_dashboard():
+
     state = _load_state()
 
-    st.subheader("Scanner status")
-
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3, c4 = st.columns(4)
 
     c1.metric(
-        "Status",
-        str(state.get("status", "idle")).upper(),
+        "Worker",
+        str(
+            state.get(
+                "status",
+                "idle",
+            )
+        ).upper(),
     )
 
     c2.metric(
         "Cycles",
-        int(state.get("cycle_count", 0)),
+        int(
+            state.get(
+                "cycle_count",
+                0,
+            )
+        ),
     )
 
     c3.metric(
-        "Last scan",
-        str(state.get("last_scan_utc", "never")),
+        "Signals",
+        len(
+            state.get(
+                "signals",
+                [],
+            )
+        ),
+    )
+
+    c4.metric(
+        "Warnings",
+        len(
+            state.get(
+                "warnings",
+                [],
+            )
+        ),
+    )
+
+    st.caption(
+        "Last scan: "
+        + str(
+            state.get(
+                "last_scan_utc",
+                "never",
+            )
+        )
     )
 
     st.divider()
 
-    st.subheader("Account")
+    render_account()
 
-    if not BROKER_OK:
-        st.warning("Broker unavailable.")
-    else:
+    st.divider()
+
+    st.subheader(
+        f"{st.session_state.symbol} market"
+    )
+
+    try:
+
+        frames = fetch_all_timeframes(
+            st.session_state.symbol,
+            closed_only=True,
+        )
+
+        if (
+            "5M" not in frames
+            or frames["5M"].empty
+        ):
+            st.error(
+                "No 5M market data."
+            )
+            return
+
+        df5 = _normalize_df(
+            frames["5M"]
+        )
+
+        current_price = float(
+            df5["Close"].iloc[-1]
+        )
+
+        atr = _atr(df5)
+
+        c1, c2, c3 = st.columns(3)
+
+        c1.metric(
+            "Current price",
+            f"{current_price:.5f}",
+        )
+
+        c2.metric(
+            "5M ATR",
+            f"{atr:.5f}",
+        )
+
+        c3.metric(
+            "5M candles",
+            len(df5),
+        )
+
+        fig = build_chart(
+            frames,
+            st.session_state.symbol,
+        )
+
+        st.plotly_chart(
+            fig,
+            use_container_width=True,
+            config={
+                "scrollZoom": True,
+                "displaylogo": False,
+            },
+        )
+
+    except Exception as exc:
+
+        st.error(
+            f"Dashboard market error: {exc}"
+        )
+
+
+# ============================================================
+# CHART PAGE
+# ============================================================
+
+def render_chart_page():
+
+    c1, c2 = st.columns(
+        [3, 1]
+    )
+
+    with c1:
+
+        st.subheader(
+            f"{st.session_state.symbol} — "
+            "MTF execution chart"
+        )
+
+    with c2:
+
+        st.session_state.chart_bars = st.selectbox(
+            "5M candles",
+            [300, 500, 1000, 2000, 5000],
+            index=1,
+        )
+
+    try:
+
+        frames = fetch_all_timeframes(
+            st.session_state.symbol,
+            closed_only=True,
+        )
+
+        fig = build_chart(
+            frames,
+            st.session_state.symbol,
+        )
+
+        st.plotly_chart(
+            fig,
+            use_container_width=True,
+            config={
+                "scrollZoom": True,
+                "displaylogo": False,
+            },
+        )
+
+        st.divider()
+
+        # ----------------------------------------------------
+        # MTF status
+        # ----------------------------------------------------
+
+        st.subheader(
+            "Multi-timeframe structure"
+        )
+
+        cols = st.columns(4)
+
+        for column, timeframe in zip(
+            cols,
+            [
+                "4H",
+                "1H",
+                "15M",
+                "5M",
+            ],
+        ):
+
+            df = frames.get(
+                timeframe,
+                pd.DataFrame(),
+            )
+
+            column.metric(
+                timeframe,
+                (
+                    "READY"
+                    if not df.empty
+                    else "MISSING"
+                ),
+            )
+
+    except Exception as exc:
+
+        st.error(
+            f"Chart error: {exc}"
+        )
+
+
+# ============================================================
+# SIGNALS PAGE
+# ============================================================
+
+def render_signals():
+
+    state = _load_state()
+
+    signals = list(
+        state.get(
+            "signals",
+            [],
+        )
+    )
+
+    st.subheader(
+        "Strategy signals"
+    )
+
+    if not signals:
+
+        st.info(
+            "No signals recorded yet."
+        )
+        return
+
+    rows = []
+
+    for signal in reversed(
+        signals
+    ):
+
+        rows.append(
+            {
+                "Time": signal.get(
+                    "bar_time",
+                    "",
+                ),
+                "Symbol": signal.get(
+                    "symbol",
+                    "",
+                ),
+                "Direction": signal.get(
+                    "direction",
+                    "",
+                ),
+                "Entry": signal.get(
+                    "entry",
+                    "",
+                ),
+                "SL": signal.get(
+                    "sl",
+                    "",
+                ),
+                "TP": signal.get(
+                    "tp",
+                    "",
+                ),
+                "RR": signal.get(
+                    "rr",
+                    "",
+                ),
+                "Bias": signal.get(
+                    "htf_bias",
+                    "",
+                ),
+                "Location": signal.get(
+                    "location",
+                    "",
+                ),
+                "Sweep": signal.get(
+                    "sweep",
+                    "",
+                ),
+                "Execution": signal.get(
+                    "execution_status",
+                    "",
+                ),
+            }
+        )
+
+    st.dataframe(
+        pd.DataFrame(rows),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+
+# ============================================================
+# BACKTEST PAGE
+# ============================================================
+
+def render_backtest():
+
+    st.subheader(
+        "Backtest"
+    )
+
+    if not BACKTEST_OK:
+
+        st.warning(
+            "backtest.py is not available."
+        )
+        return
+
+    st.info(
+        "Backtest execution uses the "
+        "strategy implementation in backtest.py."
+    )
+
+    symbol = st.selectbox(
+        "Backtest market",
+        symbol_options,
+        key="backtest_symbol",
+    )
+
+    if st.button(
+        "Run backtest",
+        type="primary",
+    ):
+
         try:
-            with account_lock(
-                st.session_state.username
+
+            with st.spinner(
+                "Running backtest..."
             ):
-                acct = load_account(
-                    st.session_state.username
+
+                result = run_backtest(
+                    symbol
                 )
 
-            c
+            if isinstance(
+                result,
+                pd.DataFrame,
+            ):
+
+                st.dataframe(
+                    result,
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+            elif isinstance(
+                result,
+                dict,
+            ):
+
+                st.json(result)
+
+            else:
+
+                st.write(result)
+
+        except TypeError:
+
+            st.error(
+                "Your backtest.py uses a "
+                "different run_backtest() "
+                "signature. The live trading "
+                "engine is unaffected."
+            )
+
+        except Exception as exc:
+
+            log.exception(
+                "Backtest failed"
+            )
+
+            st.error(
+                f"Backtest failed: {exc}"
+            )
+
+
+# ============================================================
+# SETTINGS
+# ============================================================
+
+def render_settings():
+
+    st.subheader(
+        "System settings"
+    )
+
+    st.write(
+        {
+            "Application": APP_NAME,
+            "Data provider": DATA_SOURCE_NAME,
+            "Gold": GOLD_SYMBOL,
+            "Session UTC": (
+                f"{SESSION_START_UTC}:00–"
+                f"{SESSION_END_UTC}:00"
+            ),
+            "RR target": RR_TARGET,
+            "Default risk %": DEFAULT_RISK_PCT,
+            "Max trades/day": MAX_TRADES_PER_DAY,
+            "Sweep strength": SWEEP_PIVOT_STRENGTH,
+            "Strategy status": (
+                "READY"
+                if STRATEGY_OK
+                else "ERROR"
+            ),
+            "Broker status": (
+                "READY"
+                if BROKER_OK
+                else "ERROR"
+            ),
+            "Worker import": (
+                "READY"
+                if WORKER_OK
+                else "ERROR"
+            ),
+        }
+    )
+
+    st.divider()
+
+    st.subheader(
+        "Railway environment"
+    )
+
+    st.caption(
+        "Required server-side variables:"
+    )
+
+    st.code(
+        "TWELVE_DATA_API_KEY\n"
+        "SUPABASE_URL\n"
+        "SUPABASE_SERVICE_KEY",
+        language="text",
+    )
+
+    st.warning(
+        "Never place API keys or Supabase "
+        "service keys directly in this file."
+    )
+
+
+# ============================================================
+# AUTO REFRESH
+# ============================================================
+
+def _auto_refresh():
+
+    try:
+        st.fragment(
+            run_every="60s"
+        )
+    except Exception:
+        pass
+
+
+# ============================================================
+# ROUTER
+# ============================================================
+
+if current_page == "Dashboard":
+
+    render_dashboard()
+
+elif current_page == "Chart":
+
+    render_chart_page()
+
+elif current_page == "Signals":
+
+    render_signals()
+
+elif current_page == "Backtest":
+
+    render_backtest()
+
+elif current_page == "Settings":
+
+    render_settings()
+
+
+# ============================================================
+# FOOTER
+# ============================================================
+
+st.divider()
+
+st.caption(
+    f"{APP_NAME} • "
+    f"{DATA_SOURCE_NAME} • "
+    f"4H → 1H → 15M → 5M • "
+    f"Closed candles only"
+    )
