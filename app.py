@@ -1,383 +1,545 @@
-//@version=6
-strategy("Destiny Pro — 4H/1H/15M/5M Cascade", overlay=true,
-     initial_capital=10000,
-     default_qty_type=strategy.percent_of_equity,
-     default_qty_value=2,
-     commission_type=strategy.commission.percent,
-     commission_value=0.05,
-     slippage=2,
-     max_boxes_count=500,
-     max_lines_count=500,
-     max_labels_count=500,
-     calc_on_every_tick=false,
-     process_orders_on_close=true)
+"""
+app.py — DESTINY SCALP Streamlit UI.
+"""
 
-//=====================================================================
-// INPUTS
-//=====================================================================
+from __future__ import annotations
 
-grp4H = "01. 4H Major Area"
-grp1H = "02. 1H Swing & Premium/Discount"
-grp15M = "03. 15M Valid Liquidity Sweep"
-grp5M = "04. 5M BOS + OB + FVG"
-grpRisk = "05. Risk"
-grpSession = "06. Session"
-grpVisual = "07. Visuals"
+import json
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
 
-pivot4hLength = input.int(5, "4H pivot strength", minval=2, maxval=30, group=grp4H)
-show4HArea = input.bool(true, "Show 4H major area of interest", group=grp4H)
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+from plotly.subplots import make_subplots
 
-pivot1hLength = input.int(5, "1H pivot strength", minval=2, maxval=30, group=grp1H)
-usePremiumDiscount = input.bool(true, "Only trade in premium/discount", group=grp1H)
-show1HSwing = input.bool(true, "Show 1H swing HH/LL", group=grp1H)
-showPDBoxes = input.bool(true, "Show premium/discount boxes", group=grp1H)
+from config import (
+    APP_NAME,
+    DEFAULT_RISK_PCT,
+    RR_TARGET,
+    SESSION_END_UTC,
+    SESSION_START_UTC,
+    SWEEP_PIVOT_STRENGTH,
+    WATCHLIST,
+)
 
-sweepPivotStrength = input.int(8, "15M sweep pivot strength", minval=3, maxval=20, group=grp15M)
-minSweepPenetration = input.float(0.15, "Minimum sweep penetration / ATR", minval=0.0, step=0.05, group=grp15M)
-sweepLookback = input.int(12, "Sweep recency (1H bars)", minval=3, maxval=50, group=grp15M)
-sweepZoneAtrBuffer = input.float(0.5, "Sweep within this x ATR of zone", minval=0.1, step=0.1, group=grp15M)
-showSweepLabels = input.bool(true, "Show 15M valid sweep markers", group=grp15M)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+)
+log = logging.getLogger("scalp_app")
 
-displacementAtrMult = input.float(0.80, "5M displacement body / ATR", minval=0.2, step=0.1, group=grp5M)
-obAtrMult = input.float(0.35, "5M OB range / ATR", minval=0.1, step=0.05, group=grp5M)
-fvgAtrMult = input.float(0.20, "5M FVG size / ATR", minval=0.05, step=0.05, group=grp5M)
-show5MSetup = input.bool(true, "Show 5M BOS/OB/FVG (only when all agree)", group=grp5M)
+# ============================================================
+# IMPORTS (with graceful failure)
+# ============================================================
 
-rrTarget = input.float(3.0, "RR target", minval=1.0, step=0.5, group=grpRisk)
-slAtrBuffer = input.float(0.15, "SL ATR buffer", minval=0.0, step=0.05, group=grpRisk)
-maxTradesDay = input.int(3, "Max trades/day", minval=1, maxval=10, group=grpRisk)
-useRetest = input.bool(true, "Retest entry at OB 50%", group=grpRisk)
+try:
+    from broker import load_account, account_lock, save_account
+    BROKER_OK = True
+except Exception as exc:
+    log.exception("broker import failed")
+    BROKER_OK = False
 
-useSession = input.bool(true, "Only London + NY (07-16 UTC)", group=grpSession)
-showBias = input.bool(true, "Show bias background", group=grpVisual)
+try:
+    import worker as worker_module
+    WORKER_OK = True
+except Exception as exc:
+    log.exception("worker import failed")
+    WORKER_OK = False
 
-//=====================================================================
-// 4H MAJOR AREA
-//=====================================================================
+try:
+    from data_loader import fetch_ohlcv, fetch_all_timeframes
+    from strategy import (
+        detect_4h_area,
+        detect_1h_bias,
+        detect_premium_discount,
+        detect_valid_sweeps,
+        detect_5m_setup,
+    )
+    STRATEGY_OK = True
+except Exception as exc:
+    log.exception("strategy import failed")
+    STRATEGY_OK = False
 
-htf4hHigh = request.security(syminfo.tickerid, "240", ta.pivothigh(high, pivot4hLength, pivot4hLength), lookahead=barmerge.lookahead_off)
-htf4hLow = request.security(syminfo.tickerid, "240", ta.pivotlow(low, pivot4hLength, pivot4hLength), lookahead=barmerge.lookahead_off)
+try:
+    from backtest import run_backtest
+    BACKTEST_OK = True
+except Exception:
+    BACKTEST_OK = False
 
-var float last4hHigh = na
-var float last4hLow = na
 
-if not na(htf4hHigh)
-    last4hHigh := htf4hHigh
-if not na(htf4hLow)
-    last4hLow := htf4hLow
+# ============================================================
+# PAGE CONFIG
+# ============================================================
 
-var box box4hHigh = na
-var box box4hLow = na
+st.set_page_config(
+    page_title=APP_NAME,
+    page_icon="⚡",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
-if show4HArea and not na(last4hHigh)
-    if not na(box4hHigh)
-        box.delete(box4hHigh)
-    box4hHigh := box.new(bar_index - 10, last4hHigh + 0.3 * ta.atr(14), bar_index + 50, last4hHigh - 0.3 * ta.atr(14), bgcolor=color.new(#9C27B0, 90), border_color=color.new(#9C27B0, 60), border_width=2, text="4H Major High", text_color=color.new(#9C27B0, 30), text_size=size.small, extend=extend.right)
+# ============================================================
+# SESSION STATE
+# ============================================================
 
-if show4HArea and not na(last4hLow)
-    if not na(box4hLow)
-        box.delete(box4hLow)
-    box4hLow := box.new(bar_index - 10, last4hLow + 0.3 * ta.atr(14), bar_index + 50, last4hLow - 0.3 * ta.atr(14), bgcolor=color.new(#9C27B0, 90), border_color=color.new(#9C27B0, 60), border_width=2, text="4H Major Low", text_color=color.new(#9C27B0, 30), text_size=size.small, extend=extend.right)
+DEFAULTS = {
+    "username": "default",
+    "page": "Dashboard",
+}
 
-//=====================================================================
-// 1H SWING & PREMIUM/DISCOUNT
-//=====================================================================
+for k, v in DEFAULTS.items():
+    if k not in st.session_state:
+        st.session_state[k] = v
 
-pivot1hHigh = ta.pivothigh(high, pivot1hLength, pivot1hLength)
-pivot1hLow = ta.pivotlow(low, pivot1hLength, pivot1hLength)
+# ============================================================
+# SIDEBAR
+# ============================================================
 
-var float last1hHigh = na
-var float prev1hHigh = na
-var float last1hLow = na
-var float prev1hLow = na
+PAGES = ["Dashboard", "Chart", "Signals", "Backtest", "Settings"]
 
-if not na(pivot1hHigh)
-    prev1hHigh := last1hHigh
-    last1hHigh := pivot1hHigh
+st.sidebar.title(f"⚡ {APP_NAME}")
+st.sidebar.caption("1H → 15M → 5M Cascade")
+st.sidebar.divider()
 
-if not na(pivot1hLow)
-    prev1hLow := last1hLow
-    last1hLow := pivot1hLow
+current = st.session_state.page
+if current not in PAGES:
+    current = "Dashboard"
 
-bool bias1hBull = not na(last1hHigh) and not na(prev1hHigh) and not na(last1hLow) and not na(prev1hLow) and last1hHigh > prev1hHigh and last1hLow > prev1hLow
-bool bias1hBear = not na(last1hHigh) and not na(prev1hHigh) and not na(last1hLow) and not na(prev1hLow) and last1hHigh < prev1hHigh and last1hLow < prev1hLow
+st.session_state.page = st.sidebar.radio(
+    "Navigation", PAGES, index=PAGES.index(current)
+)
 
-float pdHigh = na
-float pdLow = na
-float pdMid = na
+st.sidebar.divider()
 
-if not na(last1hHigh) and not na(last1hLow)
-    pdHigh := last1hHigh
-    pdLow := last1hLow
-    pdMid := (pdHigh + pdLow) / 2.0
+username = st.sidebar.text_input(
+    "Account username", value=st.session_state.username
+)
+st.session_state.username = username.strip() or "default"
 
-bool inDiscount = close < pdMid
-bool inPremium = close > pdMid
+st.sidebar.caption(f"Logged in as: **{st.session_state.username}**")
+st.sidebar.divider()
+st.sidebar.caption(
+    f"Session: {SESSION_START_UTC}:00–{SESSION_END_UTC}:00 UTC\n\n"
+    f"RR target: 1:{RR_TARGET}"
+)
 
-if show1HSwing and not na(pivot1hHigh)
-    label.new(bar_index - pivot1hLength, pivot1hHigh, "1H HH", style=label.style_label_down, color=color.new(#FF9800, 70), textcolor=#FF9800, size=size.small)
+current_page = st.session_state.page
 
-if show1HSwing and not na(pivot1hLow)
-    label.new(bar_index - pivot1hLength, pivot1hLow, "1H LL", style=label.style_label_up, color=color.new(#FF9800, 70), textcolor=#FF9800, size=size.small)
+st.title(f"⚡ {APP_NAME} — {current_page}")
+st.caption("Multi-timeframe day-trading AI")
+st.divider()
 
-var box premiumBox = na
-var box discountBox = na
+# ============================================================
+# STATE HELPERS
+# ============================================================
 
-if showPDBoxes and not na(pdHigh) and not na(pdLow)
-    if not na(premiumBox)
-        box.delete(premiumBox)
-    if not na(discountBox)
-        box.delete(discountBox)
+STATE_PATH = Path("data/scalp_state.json")
+
+def _load_state() -> dict:
+    if STATE_PATH.exists():
+        try:
+            return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"status": "idle", "cycle_count": 0, "signals": [], "warnings": [], "scanned": []}
+
+
+# ============================================================
+# DASHBOARD
+# ============================================================
+
+def render_dashboard() -> None:
+    state = _load_state()
+
+    st.subheader("Scanner status")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Status", str(state.get("status", "idle")).upper())
+    c2.metric("Cycles", int(state.get("cycle_count", 0)))
+    c3.metric("Last scan", str(state.get("last_scan_utc", "never")))
+
+    st.divider()
+    st.subheader("Account")
+    if not BROKER_OK:
+        st.warning("Broker unavailable.")
+    else:
+        try:
+            with account_lock(st.session_state.username):
+                acct = load_account(st.session_state.username)
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Balance", f"${acct.balance:,.2f}")
+            c2.metric("Open positions", len(acct.positions))
+            c3.metric("Closed trades", len(acct.trade_history))
+
+            if acct.positions:
+                rows = [
+                    {
+                        "Symbol": p.symbol, "Side": p.side,
+                        "Entry": f"{p.entry_price:.5g}", "SL": f"{p.stop_loss:.5g}",
+                        "TP": f"{p.take_profit:.5g}", "Units": f"{p.units:.4g}",
+                        "Opened": p.opened_utc,
+                    }
+                    for p in acct.positions
+                ]
+                st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+            else:
+                st.info("No open positions.")
+        except Exception as exc:
+            st.error(f"Could not load account: {exc}")
+
+    st.divider()
+    st.subheader("Scan")
+    col1, col2 = st.columns([1, 3])
+    with col1:
+        if st.button("🔍 Run Scan Now", use_container_width=True):
+            if not WORKER_OK:
+                st.error("Worker module unavailable.")
+            else:
+                with st.spinner("Scanning markets..."):
+                    try:
+                        new_state = worker_module.scan_once()
+                        st.success(f"Scan complete: {len(new_state.get('signals', []))} signals, {len(new_state.get('warnings', []))} warnings")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Scan failed: {exc}")
+    with col2:
+        st.caption("Runs one full cycle: fetch all pairs → strategy → execute → monitor TP/SL")
+
+    st.divider()
+    st.subheader("Last scan result")
+    scanned = state.get("scanned", [])
+    if scanned:
+        for s in scanned:
+            st.text(s)
+    else:
+        st.info("No scans yet.")
+
+    warnings = state.get("warnings", [])
+    if warnings:
+        st.subheader("Warnings")
+        for w in warnings:
+            st.warning(w)
+
+
+# ============================================================
+# CHART
+# ============================================================
+
+def _empty(msg: str) -> go.Figure:
+    fig = go.Figure()
+    fig.update_layout(
+        template="plotly_dark",
+        height=600,
+        paper_bgcolor="#0e1117",
+        plot_bgcolor="#0e1117",
+        annotations=[dict(text=msg, x=0.5, y=0.5, xref="paper", yref="paper", showarrow=False, font=dict(size=16, color="#d1d4dc"))],
+    )
+    return fig
+
+def _candles(df: pd.DataFrame, title: str) -> go.Figure:
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.78, 0.22], vertical_spacing=0.03)
+
+    fig.add_trace(
+        go.Candlestick(
+            x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
+            increasing=dict(line=dict(color="#26a69a", width=1.5), fillcolor="#26a69a"),
+            decreasing=dict(line=dict(color="#ef5350", width=1.5), fillcolor="#ef5350"),
+            name="Price", showlegend=False,
+        ),
+        row=1, col=1,
+    )
+
+    colors = ["#26a69a" if c >= o else "#ef5350" for o, c in zip(df["Open"], df["Close"])]
+    fig.add_trace(
+        go.Bar(x=df.index, y=df["Volume"], marker_color=colors, marker_line_width=0, showlegend=False, opacity=0.5),
+        row=2, col=1,
+    )
+
+    fig.update_layout(
+        template="plotly_dark", height=750,
+        title=dict(text=f"<b>{title}</b>", font=dict(size=15, color="#d1d4dc"), x=0.01),
+        paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
+        xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=40, b=10),
+        hovermode="x unified", dragmode="pan",
+    )
+
+    fig.update_xaxes(gridcolor="#1f2530", zeroline=False, linecolor="#1f2530", tickfont=dict(color="#d1d4dc"))
+    fig.update_yaxes(gridcolor="#1f2530", zeroline=False, linecolor="#1f2530", tickfont=dict(color="#d1d4dc"), side="right")
+    return fig
+
+def _add_zone_box(fig, low, high, label, color, opacity=0.15):
+    r = int(color[1:3], 16)
+    g = int(color[3:5], 16)
+    b = int(color[5:7], 16)
+    fill = f"rgba({r},{g},{b},{opacity})"
+    border = f"rgba({r},{g},{b},0.9)"
+
+    fig.add_hrect(y0=low, y1=high, fillcolor=fill, line=dict(color=border, width=2), layer="below", row=1, col=1)
+    fig.add_annotation(
+        x=1.0, y=(low + high) / 2.0, xref="paper", yref="y",
+        text=label, showarrow=False, xanchor="left", yanchor="middle",
+        font=dict(size=10, color=border), bgcolor="rgba(0,0,0,0.7)", borderpad=3, row=1, col=1,
+    )
+
+def _add_hline(fig, y, label, color, dash="dash", width=2):
+    fig.add_hline(y=y, line=dict(color=color, width=width, dash=dash), layer="above", row=1, col=1)
+    fig.add_annotation(
+        x=1.0, y=y, xref="paper", yref="y",
+        text=f"{label} {y:.5g}", showarrow=False, xanchor="left", yanchor="middle",
+        font=dict(size=10, color=color), bgcolor="rgba(0,0,0,0.7)", borderpad=3, row=1, col=1,
+    )
+
+def _add_swing_markers(fig, df, strength=5, color_up="#26a69a", color_down="#ef5350"):
+    from strategy import _find_pivots
+    highs, lows = _find_pivots(df, strength)
     
-    premiumBox := box.new(bar_index - 20, pdHigh, bar_index + 30, pdMid, bgcolor=color.new(#F23645, 93), border_color=color.new(#F23645, 70), border_width=1, text="PREMIUM", text_color=color.new(#F23645, 30), text_size=size.tiny, extend=extend.right)
-    discountBox := box.new(bar_index - 20, pdMid, bar_index + 30, pdLow, bgcolor=color.new(#089981, 93), border_color=color.new(#089981, 70), border_width=1, text="DISCOUNT", text_color=color.new(#089981, 30), text_size=size.tiny, extend=extend.right)
+    if highs:
+        h_idx = [i for i, _ in highs]
+        h_px = [p for _, p in highs]
+        h_ts = [df.index[i] for i in h_idx]
+        fig.add_trace(go.Scatter(x=h_ts, y=h_px, mode="markers", marker=dict(symbol="circle-open", size=10, color=color_down, line=dict(width=2)), name="Swing High", showlegend=False), row=1, col=1)
 
-//=====================================================================
-// 15M VALID LIQUIDITY SWEEP
-//=====================================================================
+    if lows:
+        l_idx = [i for i, _ in lows]
+        l_px = [p for _, p in lows]
+        l_ts = [df.index[i] for i in l_idx]
+        fig.add_trace(go.Scatter(x=l_ts, y=l_px, mode="markers", marker=dict(symbol="circle-open", size=10, color=color_up, line=dict(width=2)), name="Swing Low", showlegend=False), row=1, col=1)
 
-htf15High = request.security(syminfo.tickerid, "15", ta.pivothigh(high, sweepPivotStrength, sweepPivotStrength), lookahead=barmerge.lookahead_off)
-htf15Low = request.security(syminfo.tickerid, "15", ta.pivotlow(low, sweepPivotStrength, sweepPivotStrength), lookahead=barmerge.lookahead_off)
-htf15Close = request.security(syminfo.tickerid, "15", close, lookahead=barmerge.lookahead_off)
-htf15HighSeries = request.security(syminfo.tickerid, "15", high, lookahead=barmerge.lookahead_off)
-htf15LowSeries = request.security(syminfo.tickerid, "15", low, lookahead=barmerge.lookahead_off)
-htf15Atr = request.security(syminfo.tickerid, "15", ta.atr(14), lookahead=barmerge.lookahead_off)
+def _add_trade_levels(fig, entry, sl, tp):
+    _add_hline(fig, entry, "Entry", "#facc15", dash="solid", width=2)
+    _add_hline(fig, sl, "SL", "#ef5350", dash="dash", width=2)
+    _add_hline(fig, tp, "TP", "#26a69a", dash="dash", width=2)
 
-var float last15High = na
-var float last15Low = na
+def render_chart() -> None:
+    st.subheader("Chart")
+    if not STRATEGY_OK:
+        st.error("Strategy module unavailable.")
+        return
 
-if not na(htf15High)
-    last15High := htf15High
-if not na(htf15Low)
-    last15Low := htf15Low
+    symbol_names = [n for n, _ in WATCHLIST]
+    c1, c2, c3 = st.columns([2, 2, 2])
+    with c1:
+        display = st.selectbox("Symbol", symbol_names)
+    with c2:
+        tf = st.selectbox("Timeframe", ["4H", "1H", "15M", "5M"], index=1)
+    with c3:
+        show_trade = st.checkbox("Show active trade", value=True)
 
-var float sweptHighLevel = na
-var int sweptHighBar = na
-var float sweptLowLevel = na
-var int sweptLowBar = na
+    symbol = dict(WATCHLIST)[display]
 
-bool sweep15High = not na(last15High) and htf15HighSeries > last15High + htf15Atr * minSweepPenetration and htf15Close < last15High
-bool sweep15Low = not na(last15Low) and htf15LowSeries < last15Low - htf15Atr * minSweepPenetration and htf15Close > last15Low
+    with st.spinner(f"Loading {display} {tf}..."):
+        try:
+            df = fetch_ohlcv(symbol, tf)
+        except Exception as exc:
+            st.error(f"fetch failed: {exc}")
+            return
 
-bool near1hHigh = not na(last1hHigh) and math.abs(last15High - last1hHigh) <= htf15Atr * sweepZoneAtrBuffer
-bool near1hLow = not na(last1hLow) and math.abs(last15Low - last1hLow) <= htf15Atr * sweepZoneAtrBuffer
-bool near4hHigh = not na(last4hHigh) and math.abs(last15High - last4hHigh) <= htf15Atr * sweepZoneAtrBuffer
-bool near4hLow = not na(last4hLow) and math.abs(last15Low - last4hLow) <= htf15Atr * sweepZoneAtrBuffer
+    if df is None or df.empty:
+        st.error(f"No data for {display} {tf}")
+        return
 
-bool validSweepHigh = sweep15High and (near1hHigh or near4hHigh)
-bool validSweepLow = sweep15Low and (near1hLow or near4hLow)
+    df_plot = df.tail(300) if len(df) > 300 else df
+    title = f"{display} — {tf} — {len(df)} bars — last {df['Close'].iloc[-1]:.5g}"
+    fig = _candles(df_plot, title)
 
-if validSweepHigh
-    sweptHighLevel := last15High
-    sweptHighBar := bar_index
+    if tf == "4H":
+        try:
+            zones = detect_4h_area(df)
+            for z in zones:
+                label = "4H Major High" if z.kind == "4h_high" else "4H Major Low"
+                _add_zone_box(fig, z.low, z.high, label, "#9C27B0", opacity=0.15)
+            _add_swing_markers(fig, df_plot, strength=5)
+        except Exception:
+            pass
 
-if validSweepLow
-    sweptLowLevel := last15Low
-    sweptLowBar := bar_index
+    elif tf == "1H":
+        try:
+            pd_range = detect_premium_discount(df)
+            if pd_range:
+                mid = pd_range["mid"]
+                _add_zone_box(fig, mid, pd_range["high"], "PREMIUM", "#F23645", opacity=0.12)
+                _add_zone_box(fig, pd_range["low"], mid, "DISCOUNT", "#089981", opacity=0.12)
+                _add_hline(fig, mid, "50%", "#ffffff", dash="dot", width=1)
+            _add_swing_markers(fig, df_plot, strength=5)
+        except Exception:
+            pass
 
-bool recentHighSweep = not na(sweptHighBar) and (bar_index - sweptHighBar) <= sweepLookback
-bool recentLowSweep = not na(sweptLowBar) and (bar_index - sweptLowBar) <= sweepLookback
+    elif tf == "15M":
+        try:
+            frames = fetch_all_timeframes(symbol)
+            if all(not f.empty for f in frames.values()):
+                area = detect_4h_area(frames["4H"])
+                pdr = detect_premium_discount(frames["1H"])
+                sweeps = detect_valid_sweeps(df, area, pdr)
+                for s in sweeps[-15:]:
+                    color = "#F23645" if s["direction"] == -1 else "#089981"
+                    label = "SSL Swept" if s["direction"] == -1 else "BSL Swept"
+                    _add_hline(fig, s["level"], label, color, dash="dot", width=1)
+            _add_swing_markers(fig, df_plot, strength=SWEEP_PIVOT_STRENGTH)
+        except Exception:
+            pass
 
-if showSweepLabels and validSweepHigh
-    line.new(bar_index - 2, sweptHighLevel, bar_index + 5, sweptHighLevel, color=color.new(#F23645, 30), width=1)
-    label.new(bar_index + 5, sweptHighLevel, "15M SSL Swept", style=label.style_label_left, color=color.new(#F23645, 80), textcolor=#F23645, size=size.small)
+    elif tf == "5M":
+        try:
+            setup = detect_5m_setup(df)
+            if setup:
+                ob_color = "#089981" if setup["direction"] == 1 else "#F23645"
+                _add_zone_box(fig, setup["ob_low"], setup["ob_high"], "5M OB", ob_color, opacity=0.20)
+                _add_zone_box(fig, setup["fvg_low"], setup["fvg_high"], "5M FVG", "#00BCD4", opacity=0.20)
+                _add_hline(fig, setup["bos_level"], "BOS", "#2196F3", dash="dash", width=1)
+        except Exception:
+            pass
 
-if showSweepLabels and validSweepLow
-    line.new(bar_index - 2, sweptLowLevel, bar_index + 5, sweptLowLevel, color=color.new(#089981, 30), width=1)
-    label.new(bar_index + 5, sweptLowLevel, "15M BSL Swept", style=label.style_label_left, color=color.new(#089981, 80), textcolor=#089981, size=size.small)
+    if show_trade and BROKER_OK:
+        try:
+            with account_lock(st.session_state.username):
+                acct = load_account(st.session_state.username)
+            for pos in acct.positions:
+                if pos.symbol == symbol:
+                    _add_trade_levels(fig, pos.entry_price, pos.stop_loss, pos.take_profit)
+                    break
+        except Exception:
+            pass
 
-//=====================================================================
-// 5M SETUP
-//=====================================================================
+    st.plotly_chart(fig, use_container_width=True)
+    st.caption(f"{len(df)} bars total · showing last {len(df_plot)} · last close {df['Close'].iloc[-1]:.5g}")
 
-htf5Close = request.security(syminfo.tickerid, "5", close, lookahead=barmerge.lookahead_off)
-htf5High = request.security(syminfo.tickerid, "5", high, lookahead=barmerge.lookahead_off)
-htf5Low = request.security(syminfo.tickerid, "5", low, lookahead=barmerge.lookahead_off)
-htf5Open = request.security(syminfo.tickerid, "5", open, lookahead=barmerge.lookahead_off)
-htf5Atr = request.security(syminfo.tickerid, "5", ta.atr(14), lookahead=barmerge.lookahead_off)
 
-htf5PivotHigh = request.security(syminfo.tickerid, "5", ta.pivothigh(high, 3, 3), lookahead=barmerge.lookahead_off)
-htf5PivotLow = request.security(syminfo.tickerid, "5", ta.pivotlow(low, 3, 3), lookahead=barmerge.lookahead_off)
+# ============================================================
+# SIGNALS
+# ============================================================
 
-var float last5High = na
-var float last5Low = na
+def render_signals() -> None:
+    st.subheader("Signals")
+    state = _load_state()
+    signals = state.get("signals", [])
 
-if not na(htf5PivotHigh)
-    last5High := htf5PivotHigh
-if not na(htf5PivotLow)
-    last5Low := htf5PivotLow
+    if not signals:
+        st.info("No signals yet. Run a scan from the Dashboard.")
+        return
 
-bool bull5BOS = not na(last5High) and htf5Close > last5High and htf5Close[1] <= last5High
-bool bear5BOS = not na(last5Low) and htf5Close < last5Low and htf5Close[1] >= last5Low
+    for sig in reversed(signals):
+        with st.container(border=True):
+            st.markdown(f"### {sig.get('symbol', '?')} — {sig.get('direction', '?')}")
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Entry", sig.get("entry", "—"))
+            c2.metric("SL", sig.get("sl", "—"))
+            c3.metric("TP", sig.get("tp", "—"))
+            c1, c2 = st.columns(2)
+            c1.metric("RR", sig.get("rr", "—"))
+            c2.metric("Status", sig.get("execution_status", "—"))
+            st.caption(f"Time: {sig.get('bar_time', '?')}")
+            st.write("**Reason:**", sig.get("reason", "—"))
 
-bool bull5Displace = bull5BOS and (htf5Close - htf5Open) >= htf5Atr * displacementAtrMult
-bool bear5Displace = bear5BOS and (htf5Open - htf5Close) >= htf5Atr * displacementAtrMult
 
-bool bull5FVG = bull5Displace and htf5Low > htf5High[2] and (htf5Low - htf5High[2]) >= htf5Atr * fvgAtrMult
-bool bear5FVG = bear5Displace and htf5High < htf5Low[2] and (htf5Low[2] - htf5High) >= htf5Atr * fvgAtrMult
+# ============================================================
+# BACKTEST
+# ============================================================
 
-var float ob5High = na
-var float ob5Low = na
+def render_backtest() -> None:
+    st.subheader("Backtest")
+    if not BACKTEST_OK:
+        st.warning("Backtest module not yet available. This will work after `backtest.py` is added.")
+        return
 
-if bull5Displace
-    for i = 1 to 5
-        float h = request.security(syminfo.tickerid, "5", high[i], lookahead=barmerge.lookahead_off)
-        float l = request.security(syminfo.tickerid, "5", low[i], lookahead=barmerge.lookahead_off)
-        float o = request.security(syminfo.tickerid, "5", open[i], lookahead=barmerge.lookahead_off)
-        float c = request.security(syminfo.tickerid, "5", close[i], lookahead=barmerge.lookahead_off)
-        if c < o
-            ob5High := h
-            ob5Low := l
-            break
+    symbol_names = [n for n, _ in WATCHLIST]
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        display = st.selectbox("Symbol", symbol_names, key="bt_sym")
+    with c2:
+        months = st.selectbox("Period (months)", [1, 3, 6], index=0, key="bt_mo")
+    with c3:
+        risk = st.number_input("Risk %", min_value=0.5, max_value=5.0, value=2.0, step=0.5, key="bt_risk")
 
-if bear5Displace
-    for i = 1 to 5
-        float h = request.security(syminfo.tickerid, "5", high[i], lookahead=barmerge.lookahead_off)
-        float l = request.security(syminfo.tickerid, "5", low[i], lookahead=barmerge.lookahead_off)
-        float o = request.security(syminfo.tickerid, "5", open[i], lookahead=barmerge.lookahead_off)
-        float c = request.security(syminfo.tickerid, "5", close[i], lookahead=barmerge.lookahead_off)
-        if c > o
-            ob5High := h
-            ob5Low := l
-            break
+    symbol = dict(WATCHLIST)[display]
 
-//=====================================================================
-// MASTER VALIDITY
-//=====================================================================
+    if st.button("Run Backtest", use_container_width=True):
+        progress = st.progress(0)
+        status = st.empty()
 
-bool validLongSetup = bias1hBull and recentLowSweep and bull5Displace and bull5FVG and inDiscount and not na(ob5High) and not na(ob5Low)
-bool validShortSetup = bias1hBear and recentHighSweep and bear5Displace and bear5FVG and inPremium and not na(ob5High) and not na(ob5Low)
+        def cb(i, total, msg):
+            progress.progress(min(100, int(i / max(total, 1) * 100)))
+            status.info(msg)
 
-//=====================================================================
-// SESSION & EXECUTION
-//=====================================================================
+        try:
+            with st.spinner("Backtesting..."):
+                result = run_backtest(symbol=symbol, period_months=months, risk_per_trade=risk, progress_callback=cb)
+            progress.progress(100)
+            status.success(f"Done: {result.total_trades} trades")
 
-bool inSession = not useSession or (hour(time, "UTC") >= 7 and hour(time, "UTC") < 16)
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Trades", result.total_trades)
+            c2.metric("Win rate", f"{result.win_rate:.1f}%")
+            c3.metric("Total R", f"{result.total_r:+.2f}")
+            c4.metric("Profit factor", f"{result.profit_factor:.2f}")
 
-var int tradesToday = 0
-var int lastTradeDay = na
-int today = dayofmonth(time, "UTC")
-if na(lastTradeDay) or today != lastTradeDay
-    tradesToday := 0
-    lastTradeDay := today
+            c1, c2 = st.columns(2)
+            c1.metric("Start balance", f"${result.starting_balance:,.2f}")
+            c2.metric("End balance", f"${result.ending_balance:,.2f}")
 
-bool canTrade = inSession and tradesToday < maxTradesDay and strategy.position_size == 0
-bool finalLong = canTrade and validLongSetup
-bool finalShort = canTrade and validShortSetup
+            if result.trades:
+                st.divider()
+                rows = [{"Time": str(t.entry_time), "Dir": t.direction, "Entry": f"{t.entry_price:.5g}", "SL": f"{t.sl:.5g}", "TP": f"{t.tp:.5g}", "Exit": f"{t.exit_price:.5g}", "Reason": t.exit_reason, "R": f"{t.r_multiple:+.2f}"} for t in result.trades]
+                st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
-if finalLong
-    float entry = close
-    float sl = ob5Low - htf5Atr * slAtrBuffer
-    float risk = entry - sl
-    float tp = entry + risk * rrTarget
-    if risk > 0
-        if useRetest
-            float retest = ob5Low + (ob5High - ob5Low) * 0.5
-            strategy.entry("Long", strategy.long, limit=retest)
-            strategy.exit("Long TP/SL", "Long", stop=sl, limit=tp)
-        else
-            strategy.entry("Long", strategy.long)
-            strategy.exit("Long TP/SL", "Long", stop=sl, limit=tp)
-        tradesToday += 1
+        except Exception as exc:
+            log.exception("backtest failed")
+            st.error(f"Backtest failed: {exc}")
 
-if finalShort
-    float entry = close
-    float sl = ob5High + htf5Atr * slAtrBuffer
-    float risk = sl - entry
-    float tp = entry - risk * rrTarget
-    if risk > 0
-        if useRetest
-            float retest = ob5High - (ob5High - ob5Low) * 0.5
-            strategy.entry("Short", strategy.short, limit=retest)
-            strategy.exit("Short TP/SL", "Short", stop=sl, limit=tp)
-        else
-            strategy.entry("Short", strategy.short)
-            strategy.exit("Short TP/SL", "Short", stop=sl, limit=tp)
-        tradesToday += 1
 
-//=====================================================================
-// VISUALS
-//=====================================================================
+# ============================================================
+# SETTINGS
+# ============================================================
 
-var line line5BOS = na
-var box box5OB = na
-var box box5FVG = na
+def render_settings() -> None:
+    st.subheader("Settings")
+    st.caption("Config values are read from `config.py`. Edit that file to change.")
 
-if show5MSetup and validLongSetup and bull5Displace and bull5FVG
-    if not na(line5BOS)
-        line.delete(line5BOS)
-    if not na(box5OB)
-        box.delete(box5OB)
-    if not na(box5FVG)
-        box.delete(box5FVG)
-    
-    line5BOS := line.new(bar_index - 3, last5High, bar_index, last5High, color=color.new(#2196F3, 20), width=2, style=line.style_dashed)
-    label.new(bar_index, last5High, "5M BOS ▲", style=label.style_label_down, color=color.new(#2196F3, 75), textcolor=#2196F3, size=size.small)
-    
-    box5OB := box.new(bar_index - 5, ob5High, bar_index + 30, ob5Low, bgcolor=color.new(#089981, 88), border_color=color.new(#089981, 40), text="5M OB", text_color=#089981, text_size=size.tiny, extend=extend.right)
-    box5FVG := box.new(bar_index - 2, htf5Low, bar_index + 30, htf5High[2], bgcolor=color.new(#00BCD4, 85), border_color=color.new(#00BCD4, 40), text="5M FVG", text_color=#00BCD4, text_size=size.tiny, extend=extend.right)
+    st.markdown("**Strategy**")
+    st.write(f"- Watchlist: {', '.join(n for n, _ in WATCHLIST)}")
+    st.write(f"- RR target: **1:{RR_TARGET}**")
+    st.write(f"- Sweep pivot strength: **{SWEEP_PIVOT_STRENGTH}**")
+    st.write(f"- Session: **{SESSION_START_UTC}:00 – {SESSION_END_UTC}:00 UTC**")
+    st.write(f"- Default risk: **{DEFAULT_RISK_PCT}%** per trade")
 
-if show5MSetup and validShortSetup and bear5Displace and bear5FVG
-    if not na(line5BOS)
-        line.delete(line5BOS)
-    if not na(box5OB)
-        box.delete(box5OB)
-    if not na(box5FVG)
-        box.delete(box5FVG)
-    
-    line5BOS := line.new(bar_index - 3, last5Low, bar_index, last5Low, color=color.new(#2196F3, 20), width=2, style=line.style_dashed)
-    label.new(bar_index, last5Low, "5M BOS ▼", style=label.style_label_up, color=color.new(#2196F3, 75), textcolor=#2196F3, size=size.small)
-    
-    box5OB := box.new(bar_index - 5, ob5High, bar_index + 30, ob5Low, bgcolor=color.new(#F23645, 88), border_color=color.new(#F23645, 40), text="5M OB", text_color=#F23645, text_size=size.tiny, extend=extend.right)
-    box5FVG := box.new(bar_index - 2, htf5Low[2], bar_index + 30, htf5High, bgcolor=color.new(#E91E63, 85), border_color=color.new(#E91E63, 40), text="5M FVG", text_color=#E91E63, text_size=size.tiny, extend=extend.right)
+    st.divider()
+    st.markdown("**Account**")
+    st.write(f"- Username: **{st.session_state.username}**")
+    if BROKER_OK:
+        try:
+            with account_lock(st.session_state.username):
+                acct = load_account(st.session_state.username)
+            st.write(f"- Balance: **${acct.balance:,.2f}**")
+            st.write(f"- Starting: **${acct.starting_balance:,.2f}**")
+        except Exception as exc:
+            st.warning(f"Could not read account: {exc}")
 
-if not na(box5OB) and close < ob5Low
-    box.delete(box5OB)
-    box5OB := na
+    st.divider()
+    st.markdown("**Danger zone**")
+    if st.button("Reset account to starting balance", type="secondary"):
+        try:
+            with account_lock(st.session_state.username):
+                acct = load_account(st.session_state.username)
+                acct.reset()
+                save_account(st.session_state.username, acct)
+            st.success("Account reset.")
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Reset failed: {exc}")
 
-if not na(box5FVG) and close < htf5Low[2]
-    box.delete(box5FVG)
-    box5FVG := na
 
-if not na(box5OB) and close > ob5High
-    box.delete(box5OB)
-    box5OB := na
+# ============================================================
+# ROUTING
+# ============================================================
 
-if not na(box5FVG) and close > htf5High
-    box.delete(box5FVG)
-    box5FVG := na
-
-plotshape(finalLong, title="Long Entry", location=location.belowbar, style=shape.triangleup, color=color.new(#089981, 0), size=size.normal, text="L")
-plotshape(finalShort, title="Short Entry", location=location.abovebar, style=shape.triangledown, color=color.new(#F23645, 0), size=size.normal, text="S")
-
-bgcolor(showBias and bias1hBull ? color.new(#089981, 95) : showBias and bias1hBear ? color.new(#F23645, 95) : na)
-
-var table dash = table.new(position.top_right, 2, 9, bgcolor=color.new(#161616, 20), frame_color=#333333, frame_width=1, border_color=#333333, border_width=1)
-
-if barstate.islast
-    table.cell(dash, 0, 0, "1H Bias", text_color=#808080, text_size=size.small)
-    table.cell(dash, 1, 0, bias1hBull ? "BULL" : bias1hBear ? "BEAR" : "—", text_color=bias1hBull ? #089981 : bias1hBear ? #F23645 : #808080, text_size=size.small)
-    
-    table.cell(dash, 0, 1, "Location", text_color=#808080, text_size=size.small)
-    table.cell(dash, 1, 1, inDiscount ? "DISCOUNT" : "PREMIUM", text_color=inDiscount ? #089981 : #F23645, text_size=size.small)
-    
-    table.cell(dash, 0, 2, "15M Sweep", text_color=#808080, text_size=size.small)
-    table.cell(dash, 1, 2, recentLowSweep ? "LOW" : recentHighSweep ? "HIGH" : "—", text_color=recentLowSweep ? #089981 : recentHighSweep ? #F23645 : #808080, text_size=size.small)
-    
-    table.cell(dash, 0, 3, "5M BOS", text_color=#808080, text_size=size.small)
-    table.cell(dash, 1, 3, bull5BOS ? "BULL" : bear5BOS ? "BEAR" : "—", text_color=bull5BOS ? #089981 : bear5BOS ? #F23645 : #808080, text_size=size.small)
-    
-    table.cell(dash, 0, 4, "Long Valid", text_color=#808080, text_size=size.small)
-    table.cell(dash, 1, 4, validLongSetup ? "YES" : "NO", text_color=validLongSetup ? #089981 : #808080, text_size=size.small)
-    
-    table.cell(dash, 0, 5, "Short Valid", text_color=#808080, text_size=size.small)
-    table.cell(dash, 1, 5, validShortSetup ? "YES" : "NO", text_color=validShortSetup ? #F23645 : #808080, text_size=size.small)
-    
-    table.cell(dash, 0, 6, "Trades Today", text_color=#808080, text_size=size.small)
-    table.cell(dash, 1, 6, str.tostring(tradesToday), text_color=#DBDBDB, text_size=size.small)
-    
-    table.cell(dash, 0, 7, "Session", text_color=#808080, text_size=size.small)
-    table.cell(dash, 1, 7, inSession ? "OPEN" : "CLOSED", text_color=inSession ? #089981 : #F23645, text_size=size.small)
-    
-    table.cell(dash, 0, 8, "4H Major", text_color=#808080, text_size=size.small)
-    table.cell(dash, 1, 8, not na(last4hHigh) or not na(last4hLow) ? "ACTIVE" : "—", text_color=#9C27B0, text_size=size.small)
+if current_page == "Dashboard":
+    render_dashboard()
+elif current_page == "Chart":
+    render_chart()
+elif current_page == "Signals":
+    render_signals()
+elif current_page == "Backtest":
+    render_backtest()
+elif current_page == "Settings":
+    render_settings()
