@@ -241,8 +241,8 @@ def _candles(df: pd.DataFrame, title: str) -> go.Figure:
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.78, 0.22], vertical_spacing=0.03)
 
     fig.add_trace(
-        go.Candlestick(
-            x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
+    go.Candlestick(
+        x=pd.to_datetime(df.index), open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
             increasing=dict(line=dict(color="#26a69a", width=1.5), fillcolor="#26a69a"),
             decreasing=dict(line=dict(color="#ef5350", width=1.5), fillcolor="#ef5350"),
             name="Price", showlegend=False,
