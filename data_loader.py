@@ -1,9 +1,9 @@
 """
-data_loader.py — DESTINY SCALP market data engine (No API Key Required).
+data_loader.py — DESTINY SCALP market data engine (Zero API Keys Required).
 
 Providers:
-    XAU/USD -> biquote.io public OHLC endpoint (no key)
-    BTC/USD -> Binance public klines API (no key, fallback to biquote.io)
+    BTC/USD -> Binance Public Market Data API (no API key)
+    XAU/USD -> Yahoo Finance via yfinance (GC=F, no API key)
 
 Timeframes:
     4H, 1H, 15M, 5M
@@ -18,6 +18,7 @@ import logging
 
 import pandas as pd
 import requests
+import yfinance as yf
 
 from config import (
     DATA_OUTPUTSIZE,
@@ -31,18 +32,18 @@ SUPPORTED_TIMEFRAMES = ("4H", "1H", "15M", "5M")
 REQUEST_TIMEOUT = 20
 RETRY_COUNT = 2
 
-BIQUOTE_INTERVAL_MAP = {
+BINANCE_INTERVAL_MAP = {
     "4H": "4h",
     "1H": "1h",
     "15M": "15m",
     "5M": "5m",
 }
 
-BINANCE_INTERVAL_MAP = {
-    "4H": "4h",
-    "1H": "1h",
-    "15M": "15m",
-    "5M": "5m",
+YF_INTERVAL_MAP = {
+    "4H": ("1h", "730d"),
+    "1H": ("1h", "730d"),
+    "15M": ("15m", "60d"),
+    "5M": ("5m", "60d"),
 }
 
 
@@ -65,6 +66,9 @@ def _clean_ohlcv(df: pd.DataFrame, tail=None) -> pd.DataFrame:
         return _empty()
 
     out = df.copy()
+    if isinstance(out.columns, pd.MultiIndex):
+        out.columns = [c[0] if isinstance(c, tuple) else c for c in out.columns]
+
     rename_map = {}
     for col in out.columns:
         name = str(col).strip().lower()
@@ -128,16 +132,12 @@ def _drop_forming_bar(df: pd.DataFrame, bar_minutes: int) -> pd.DataFrame:
     return df
 
 
-def _fetch_binance_klines(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
-    """Fetch public OHLCV candles from Binance without an API key."""
-    pair = symbol.replace("/", "").upper()
-    if pair == "BTCUSD":
-        pair = "BTCUSDT"
-
+def _fetch_binance_btc(timeframe: str, limit: int) -> pd.DataFrame:
+    """Fetch public BTC/USDT candles from Binance without an API key."""
     interval = BINANCE_INTERVAL_MAP[timeframe]
-    url = "https://api.binance.com/api/v3/klines"
+    url = "https://data-api.binance.vision/api/v3/klines"
     params = {
-        "symbol": pair,
+        "symbol": "BTCUSDT",
         "interval": interval,
         "limit": min(int(limit), 1000),
     }
@@ -147,7 +147,7 @@ def _fetch_binance_klines(symbol: str, timeframe: str, limit: int) -> pd.DataFra
     raw = resp.json()
 
     if not isinstance(raw, list) or not raw:
-        raise RuntimeError(f"Empty Binance response for {pair} {timeframe}")
+        raise RuntimeError(f"Empty Binance response for BTCUSDT {timeframe}")
 
     rows = [
         {
@@ -165,42 +165,40 @@ def _fetch_binance_klines(symbol: str, timeframe: str, limit: int) -> pd.DataFra
     return _clean_ohlcv(df)
 
 
-def _fetch_biquote_ohlc(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
-    """Fetch public OHLC candles from biquote.io without an API key."""
-    clean_symbol = symbol.replace("/", "").upper()
-    interval = BIQUOTE_INTERVAL_MAP[timeframe]
-    url = f"https://biquote.io/api/{clean_symbol}/ohlc"
-    params = {
-        "interval": interval,
-        "limit": min(int(limit), 1000),
-    }
+def _fetch_yfinance(ticker: str, timeframe: str, limit: int) -> pd.DataFrame:
+    """Fetch public OHLCV candles from Yahoo Finance without an API key."""
+    yf_interval, period = YF_INTERVAL_MAP[timeframe]
+    raw = yf.download(
+        tickers=ticker,
+        interval=yf_interval,
+        period=period,
+        progress=False,
+        auto_adjust=False,
+    )
 
-    resp = requests.get(url, params=params, timeout=REQUEST_TIMEOUT)
-    resp.raise_for_status()
-    payload = resp.json()
+    cleaned = _clean_ohlcv(raw)
+    if cleaned.empty:
+        raise RuntimeError(f"Empty Yahoo Finance response for {ticker} {timeframe}")
 
-    bars = payload.get("bars") if isinstance(payload, dict) else None
-    if not bars:
-        raise RuntimeError(f"Empty biquote response for {clean_symbol} {timeframe}")
+    if timeframe == "4H":
+        cleaned = (
+            cleaned.resample("4h")
+            .agg(
+                {
+                    "Open": "first",
+                    "High": "max",
+                    "Low": "min",
+                    "Close": "last",
+                    "Volume": "sum",
+                }
+            )
+            .dropna(subset=["Open", "High", "Low", "Close"])
+        )
 
-    rows = [
-        {
-            "Datetime": bar.get("openTime"),
-            "Open": bar.get("open"),
-            "High": bar.get("high"),
-            "Low": bar.get("low"),
-            "Close": bar.get("close"),
-            "Volume": bar.get("volume", 0.0),
-        }
-        for bar in bars
-        if isinstance(bar, dict) and bar.get("openTime")
-    ]
-
-    df = pd.DataFrame(rows).set_index("Datetime")
-    return _clean_ohlcv(df)
+    return cleaned.tail(int(limit))
 
 
-def _request_free_series(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+def _request_keyless_series(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
     clean_symbol = symbol.replace("/", "").upper()
     last_error = None
 
@@ -208,19 +206,21 @@ def _request_free_series(symbol: str, timeframe: str, limit: int) -> pd.DataFram
         try:
             if clean_symbol in ("BTCUSD", "BTCUSDT"):
                 try:
-                    df = _fetch_binance_klines(symbol, timeframe, limit)
+                    df = _fetch_binance_btc(timeframe, limit)
                     if not df.empty:
                         return df
                 except Exception as binance_exc:
-                    log.warning("Binance fallback to biquote for %s %s: %s", symbol, timeframe, binance_exc)
+                    log.warning("Binance failed for %s %s, falling back to Yahoo Finance: %s", symbol, timeframe, binance_exc)
+                return _fetch_yfinance("BTC-USD", timeframe, limit)
 
-            df = _fetch_biquote_ohlc(symbol, timeframe, limit)
-            if not df.empty:
-                return df
+            if clean_symbol == "XAUUSD":
+                return _fetch_yfinance("GC=F", timeframe, limit)
+
+            return _fetch_yfinance(symbol, timeframe, limit)
         except Exception as exc:
             last_error = exc
             log.warning(
-                "Free data request failed (attempt %d/%d): %s %s — %s",
+                "Keyless data request failed (attempt %d/%d): %s %s — %s",
                 attempt,
                 RETRY_COUNT,
                 symbol,
@@ -232,7 +232,7 @@ def _request_free_series(symbol: str, timeframe: str, limit: int) -> pd.DataFram
 
 
 def fetch_ohlcv(symbol, timeframe, *, closed_only=True, tail=None):
-    """Fetch OHLCV for one timeframe (4H, 1H, 15M, 5M) without any API key."""
+    """Fetch OHLCV for one timeframe (4H, 1H, 15M, 5M) with zero API keys."""
     timeframe = str(timeframe).upper()
     if timeframe not in SUPPORTED_TIMEFRAMES:
         raise ValueError(
@@ -245,7 +245,7 @@ def fetch_ohlcv(symbol, timeframe, *, closed_only=True, tail=None):
     limit = DATA_OUTPUTSIZE.get(timeframe, 1000)
 
     try:
-        df = _request_free_series(symbol=symbol, timeframe=timeframe, limit=limit)
+        df = _request_keyless_series(symbol=symbol, timeframe=timeframe, limit=limit)
     except Exception as exc:
         log.error("DATA FAILURE: %s %s — %s", symbol, timeframe, exc)
         return _empty()
