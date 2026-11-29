@@ -298,13 +298,13 @@ def _add_swing_markers(fig, df, strength=5, color_up="#26a69a", color_down="#ef5
         h_idx = [i for i, _ in highs]
         h_px = [p for _, p in highs]
         h_ts = [df.index[i] for i in h_idx]
-        fig.add_trace(go.Scatter(x=h_ts, y=h_px, mode="markers", marker=dict(symbol="circle-open", size=10, color=color_down, line=dict(width=2)), name="Swing High", showlegend=False), row=1, col=1)
+        fig.add_trace(go.Scatter(x=h_ts, y=h_px, mode="markers", marker=dict(symbol="cross-open", size=7, color=color_down, line=dict(width=2)), name="Swing High", showlegend=False), row=1, col=1)
 
     if lows:
         l_idx = [i for i, _ in lows]
         l_px = [p for _, p in lows]
         l_ts = [df.index[i] for i in l_idx]
-        fig.add_trace(go.Scatter(x=l_ts, y=l_px, mode="markers", marker=dict(symbol="circle-open", size=10, color=color_up, line=dict(width=2)), name="Swing Low", showlegend=False), row=1, col=1)
+        fig.add_trace(go.Scatter(x=l_ts, y=l_px, mode="markers", marker=dict(symbol="cross-open", size=7, color=color_up, line=dict(width=2)), name="Swing Low", showlegend=False), row=1, col=1)
 
 def _add_trade_levels(fig, entry, sl, tp):
     _add_hline(fig, entry, "Entry", "#facc15", dash="solid", width=2)
