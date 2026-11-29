@@ -1,12 +1,5 @@
 """
 app.py — DESTINY SCALP Streamlit UI.
-
-Pages:
-  Dashboard  — bias, positions, balance, Run Scan button
-  Chart      — 4H/1H/15M/5M candlesticks with zone overlays
-  Signals    — recent signals with execution status
-  Backtest   — run backtest, see stats
-  Settings   — read-only config view
 """
 
 from __future__ import annotations
@@ -42,12 +35,11 @@ log = logging.getLogger("scalp_app")
 # ============================================================
 
 try:
-    from broker import load_account, account_lock
+    from broker import load_account, account_lock, save_account
     BROKER_OK = True
 except Exception as exc:
     log.exception("broker import failed")
     BROKER_OK = False
-    st.error(f"broker import failed: {exc}")
 
 try:
     import worker as worker_module
@@ -55,7 +47,6 @@ try:
 except Exception as exc:
     log.exception("worker import failed")
     WORKER_OK = False
-    st.error(f"worker import failed: {exc}")
 
 try:
     from data_loader import fetch_ohlcv, fetch_all_timeframes
@@ -70,10 +61,9 @@ try:
 except Exception as exc:
     log.exception("strategy import failed")
     STRATEGY_OK = False
-    st.error(f"strategy import failed: {exc}")
 
 try:
-    from backtest import run_backtest  # built later
+    from backtest import run_backtest
     BACKTEST_OK = True
 except Exception:
     BACKTEST_OK = False
@@ -141,13 +131,11 @@ st.title(f"⚡ {APP_NAME} — {current_page}")
 st.caption("Multi-timeframe day-trading AI")
 st.divider()
 
-
 # ============================================================
 # STATE HELPERS
 # ============================================================
 
 STATE_PATH = Path("data/scalp_state.json")
-
 
 def _load_state() -> dict:
     if STATE_PATH.exists():
@@ -161,6 +149,7 @@ def _load_state() -> dict:
 # ============================================================
 # DASHBOARD
 # ============================================================
+
 
 def render_dashboard() -> None:
     state = _load_state()
