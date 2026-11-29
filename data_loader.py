@@ -2,8 +2,8 @@
 data_loader.py — DESTINY SCALP market data engine (Zero API Keys Required).
 
 Providers:
-    BTC/USD -> Binance Public Market Data API (no API key)
-    XAU/USD -> Yahoo Finance via yfinance (GC=F, no API key)
+    BTC/USD -> Binance Public Market Data API (no API key), fallback to Yahoo Finance
+    XAU/USD -> Yahoo Finance (GC=F, no API key), fallback to biquote.io (XAUUSD)
 
 Timeframes:
     4H, 1H, 15M, 5M
@@ -33,6 +33,13 @@ REQUEST_TIMEOUT = 20
 RETRY_COUNT = 2
 
 BINANCE_INTERVAL_MAP = {
+    "4H": "4h",
+    "1H": "1h",
+    "15M": "15m",
+    "5M": "5m",
+}
+
+BIQUOTE_INTERVAL_MAP = {
     "4H": "4h",
     "1H": "1h",
     "15M": "15m",
@@ -165,6 +172,41 @@ def _fetch_binance_btc(timeframe: str, limit: int) -> pd.DataFrame:
     return _clean_ohlcv(df)
 
 
+def _fetch_biquote_ohlc(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+    """Fetch public OHLC candles from biquote.io without an API key."""
+    clean_symbol = symbol.replace("/", "").upper()
+    interval = BIQUOTE_INTERVAL_MAP[timeframe]
+    url = f"https://biquote.io/api/{clean_symbol}/ohlc"
+    params = {
+        "interval": interval,
+        "limit": min(int(limit), 1000),
+    }
+
+    resp = requests.get(url, params=params, timeout=REQUEST_TIMEOUT)
+    resp.raise_for_status()
+    payload = resp.json()
+
+    bars = payload.get("bars") if isinstance(payload, dict) else None
+    if not bars:
+        raise RuntimeError(f"Empty biquote response for {clean_symbol} {timeframe}")
+
+    rows = [
+        {
+            "Datetime": bar.get("openTime"),
+            "Open": bar.get("open"),
+            "High": bar.get("high"),
+            "Low": bar.get("low"),
+            "Close": bar.get("close"),
+            "Volume": bar.get("volume", 0.0),
+        }
+        for bar in bars
+        if isinstance(bar, dict) and bar.get("openTime")
+    ]
+
+    df = pd.DataFrame(rows).set_index("Datetime")
+    return _clean_ohlcv(df)
+
+
 def _fetch_yfinance(ticker: str, timeframe: str, limit: int) -> pd.DataFrame:
     """Fetch public OHLCV candles from Yahoo Finance without an API key."""
     yf_interval, period = YF_INTERVAL_MAP[timeframe]
@@ -174,6 +216,7 @@ def _fetch_yfinance(ticker: str, timeframe: str, limit: int) -> pd.DataFrame:
         period=period,
         progress=False,
         auto_adjust=False,
+        threads=False,
     )
 
     cleaned = _clean_ohlcv(raw)
@@ -214,7 +257,13 @@ def _request_keyless_series(symbol: str, timeframe: str, limit: int) -> pd.DataF
                 return _fetch_yfinance("BTC-USD", timeframe, limit)
 
             if clean_symbol == "XAUUSD":
-                return _fetch_yfinance("GC=F", timeframe, limit)
+                try:
+                    df = _fetch_yfinance("GC=F", timeframe, limit)
+                    if not df.empty:
+                        return df
+                except Exception as yf_exc:
+                    log.warning("Yahoo Finance failed for %s %s, falling back to biquote: %s", symbol, timeframe, yf_exc)
+                return _fetch_biquote_ohlc("XAUUSD", timeframe, limit)
 
             return _fetch_yfinance(symbol, timeframe, limit)
         except Exception as exc:
