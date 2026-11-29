@@ -1,18 +1,12 @@
 """
-data_loader.py — DESTINY SCALP market data engine.
+data_loader.py — DESTINY SCALP market data engine (No API Key Required).
 
-Provider:
-    Twelve Data
-
-Symbols:
-    XAU/USD  = Gold Spot
-    BTC/USD  = Bitcoin
+Providers:
+    XAU/USD -> biquote.io public OHLC endpoint (no key)
+    BTC/USD -> Binance public klines API (no key, fallback to biquote.io)
 
 Timeframes:
-    4H
-    1H
-    15M
-    5M
+    4H, 1H, 15M, 5M
 
 Important:
     Strategy decisions use CLOSED candles only.
@@ -21,31 +15,35 @@ Important:
 from __future__ import annotations
 
 import logging
-import os
 
 import pandas as pd
 import requests
 
 from config import (
     DATA_OUTPUTSIZE,
-    INTERVAL_MAP,
     OHLCV,
     TF_MINUTES,
-    TWELVE_DATA_API_KEY_ENV,
-    TWELVE_DATA_BASE_URL,
 )
 
 log = logging.getLogger("scalp_data")
 
-SUPPORTED_TIMEFRAMES = (
-    "4H",
-    "1H",
-    "15M",
-    "5M",
-)
-
+SUPPORTED_TIMEFRAMES = ("4H", "1H", "15M", "5M")
 REQUEST_TIMEOUT = 20
 RETRY_COUNT = 2
+
+BIQUOTE_INTERVAL_MAP = {
+    "4H": "4h",
+    "1H": "1h",
+    "15M": "15m",
+    "5M": "5m",
+}
+
+BINANCE_INTERVAL_MAP = {
+    "4H": "4h",
+    "1H": "1h",
+    "15M": "15m",
+    "5M": "5m",
+}
 
 
 def _utc_timestamp(value) -> pd.Timestamp:
@@ -55,16 +53,6 @@ def _utc_timestamp(value) -> pd.Timestamp:
     return ts.tz_convert("UTC")
 
 
-def _get_api_key() -> str:
-    api_key = os.getenv(TWELVE_DATA_API_KEY_ENV, "").strip()
-    if not api_key:
-        raise RuntimeError(
-            f"Missing {TWELVE_DATA_API_KEY_ENV}. "
-            "Add your Twelve Data API key to Railway Variables."
-        )
-    return api_key
-
-
 def _empty() -> pd.DataFrame:
     return pd.DataFrame(
         columns=OHLCV,
@@ -72,12 +60,11 @@ def _empty() -> pd.DataFrame:
     )
 
 
-def _clean_ohlcv(df, tail=None) -> pd.DataFrame:
+def _clean_ohlcv(df: pd.DataFrame, tail=None) -> pd.DataFrame:
     if df is None or not isinstance(df, pd.DataFrame) or df.empty:
         return _empty()
 
     out = df.copy()
-
     rename_map = {}
     for col in out.columns:
         name = str(col).strip().lower()
@@ -95,18 +82,13 @@ def _clean_ohlcv(df, tail=None) -> pd.DataFrame:
     out = out.rename(columns=rename_map)
 
     required = {"Open", "High", "Low", "Close"}
-    missing = required.difference(out.columns)
-    if missing:
-        log.warning("OHLCV missing columns: %s", sorted(missing))
+    if required.difference(out.columns):
         return _empty()
 
     if "Volume" not in out.columns:
         out["Volume"] = 0.0
 
-    try:
-        out = out[["Open", "High", "Low", "Close", "Volume"]].copy()
-    except Exception:
-        return _empty()
+    out = out[["Open", "High", "Low", "Close", "Volume"]].copy()
 
     for col in OHLCV:
         out[col] = pd.to_numeric(out[col], errors="coerce")
@@ -134,100 +116,123 @@ def _drop_forming_bar(df: pd.DataFrame, bar_minutes: int) -> pd.DataFrame:
     if df is None or df.empty or bar_minutes <= 0:
         return df
 
-    out = df.copy()
     try:
-        last_ts = _utc_timestamp(out.index[-1])
+        last_ts = _utc_timestamp(df.index[-1])
     except Exception:
-        return out
+        return df
 
     now = pd.Timestamp.now(tz="UTC")
     if last_ts + pd.Timedelta(minutes=bar_minutes) > now:
-        return out.iloc[:-1]
+        return df.iloc[:-1]
 
-    return out
+    return df
 
 
-def _request_time_series(symbol: str, interval: str, outputsize: int) -> pd.DataFrame:
-    api_key = _get_api_key()
-    url = f"{TWELVE_DATA_BASE_URL.rstrip('/')}/time_series"
+def _fetch_binance_klines(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+    """Fetch public OHLCV candles from Binance without an API key."""
+    pair = symbol.replace("/", "").upper()
+    if pair == "BTCUSD":
+        pair = "BTCUSDT"
+
+    interval = BINANCE_INTERVAL_MAP[timeframe]
+    url = "https://api.binance.com/api/v3/klines"
     params = {
-        "symbol": symbol,
+        "symbol": pair,
         "interval": interval,
-        "outputsize": int(outputsize),
-        "apikey": api_key,
-        "format": "JSON",
+        "limit": min(int(limit), 1000),
     }
 
+    resp = requests.get(url, params=params, timeout=REQUEST_TIMEOUT)
+    resp.raise_for_status()
+    raw = resp.json()
+
+    if not isinstance(raw, list) or not raw:
+        raise RuntimeError(f"Empty Binance response for {pair} {timeframe}")
+
+    rows = [
+        {
+            "Datetime": pd.to_datetime(int(k[0]), unit="ms", utc=True),
+            "Open": k[1],
+            "High": k[2],
+            "Low": k[3],
+            "Close": k[4],
+            "Volume": k[5],
+        }
+        for k in raw
+    ]
+
+    df = pd.DataFrame(rows).set_index("Datetime")
+    return _clean_ohlcv(df)
+
+
+def _fetch_biquote_ohlc(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+    """Fetch public OHLC candles from biquote.io without an API key."""
+    clean_symbol = symbol.replace("/", "").upper()
+    interval = BIQUOTE_INTERVAL_MAP[timeframe]
+    url = f"https://biquote.io/api/{clean_symbol}/ohlc"
+    params = {
+        "interval": interval,
+        "limit": min(int(limit), 1000),
+    }
+
+    resp = requests.get(url, params=params, timeout=REQUEST_TIMEOUT)
+    resp.raise_for_status()
+    payload = resp.json()
+
+    bars = payload.get("bars") if isinstance(payload, dict) else None
+    if not bars:
+        raise RuntimeError(f"Empty biquote response for {clean_symbol} {timeframe}")
+
+    rows = [
+        {
+            "Datetime": bar.get("openTime"),
+            "Open": bar.get("open"),
+            "High": bar.get("high"),
+            "Low": bar.get("low"),
+            "Close": bar.get("close"),
+            "Volume": bar.get("volume", 0.0),
+        }
+        for bar in bars
+        if isinstance(bar, dict) and bar.get("openTime")
+    ]
+
+    df = pd.DataFrame(rows).set_index("Datetime")
+    return _clean_ohlcv(df)
+
+
+def _request_free_series(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+    clean_symbol = symbol.replace("/", "").upper()
     last_error = None
 
     for attempt in range(1, RETRY_COUNT + 1):
         try:
-            response = requests.get(url, params=params, timeout=REQUEST_TIMEOUT)
-            response.raise_for_status()
-            payload = response.json()
+            if clean_symbol in ("BTCUSD", "BTCUSDT"):
+                try:
+                    df = _fetch_binance_klines(symbol, timeframe, limit)
+                    if not df.empty:
+                        return df
+                except Exception as binance_exc:
+                    log.warning("Binance fallback to biquote for %s %s: %s", symbol, timeframe, binance_exc)
 
-            if isinstance(payload, dict):
-                if payload.get("status") == "error":
-                    message = payload.get("message", "Unknown Twelve Data error")
-                    code = payload.get("code", "unknown")
-                    raise RuntimeError(f"Twelve Data error {code}: {message}")
-                values = payload.get("values")
-            else:
-                values = None
-
-            if not values:
-                raise RuntimeError(f"No price data returned for {symbol} {interval}.")
-
-            rows = []
-            for item in values:
-                if not isinstance(item, dict):
-                    continue
-                dt = item.get("datetime")
-                if not dt:
-                    continue
-                rows.append(
-                    {
-                        "Datetime": dt,
-                        "Open": item.get("open"),
-                        "High": item.get("high"),
-                        "Low": item.get("low"),
-                        "Close": item.get("close"),
-                        "Volume": item.get("volume", 0),
-                    }
-                )
-
-            if not rows:
-                raise RuntimeError(f"Empty OHLC response for {symbol} {interval}.")
-
-            df = pd.DataFrame(rows).set_index("Datetime")
-            cleaned = _clean_ohlcv(df)
-            if cleaned.empty:
-                raise RuntimeError(f"Invalid OHLC data for {symbol} {interval}.")
-
-            log.info(
-                "Twelve Data loaded: %s | %s | %d candles",
-                symbol,
-                interval,
-                len(cleaned),
-            )
-            return cleaned
-
+            df = _fetch_biquote_ohlc(symbol, timeframe, limit)
+            if not df.empty:
+                return df
         except Exception as exc:
             last_error = exc
             log.warning(
-                "Twelve Data request failed (attempt %d/%d): %s %s — %s",
+                "Free data request failed (attempt %d/%d): %s %s — %s",
                 attempt,
                 RETRY_COUNT,
                 symbol,
-                interval,
+                timeframe,
                 exc,
             )
 
-    raise RuntimeError(f"Unable to load {symbol} {interval}: {last_error}")
+    raise RuntimeError(f"Unable to load {symbol} {timeframe}: {last_error}")
 
 
 def fetch_ohlcv(symbol, timeframe, *, closed_only=True, tail=None):
-    """Fetch OHLCV for one timeframe (4H, 1H, 15M, 5M)."""
+    """Fetch OHLCV for one timeframe (4H, 1H, 15M, 5M) without any API key."""
     timeframe = str(timeframe).upper()
     if timeframe not in SUPPORTED_TIMEFRAMES:
         raise ValueError(
@@ -237,27 +242,10 @@ def fetch_ohlcv(symbol, timeframe, *, closed_only=True, tail=None):
     if not symbol:
         raise ValueError("Symbol cannot be empty.")
 
-    cfg = INTERVAL_MAP.get(timeframe, {})
-    interval = cfg.get("interval")
-    if not interval:
-        raise ValueError(f"No interval configured for {timeframe}")
-
-    outputsize = DATA_OUTPUTSIZE.get(timeframe, 1000)
-
-    log.info(
-        "Fetching %s | %s | interval=%s | outputsize=%s",
-        symbol,
-        timeframe,
-        interval,
-        outputsize,
-    )
+    limit = DATA_OUTPUTSIZE.get(timeframe, 1000)
 
     try:
-        df = _request_time_series(
-            symbol=symbol,
-            interval=interval,
-            outputsize=outputsize,
-        )
+        df = _request_free_series(symbol=symbol, timeframe=timeframe, limit=limit)
     except Exception as exc:
         log.error("DATA FAILURE: %s %s — %s", symbol, timeframe, exc)
         return _empty()
@@ -269,9 +257,6 @@ def fetch_ohlcv(symbol, timeframe, *, closed_only=True, tail=None):
         minutes = TF_MINUTES.get(timeframe, 0)
         if minutes > 0:
             df = _drop_forming_bar(df, minutes)
-
-    if df.empty:
-        return _empty()
 
     df = _clean_ohlcv(df)
     if df.empty:
