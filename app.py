@@ -96,15 +96,16 @@ st.set_page_config(
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def _cached_timeframes_raw(symbol: str, closed_only: bool = True) -> dict[str, pd.DataFrame]:
+def _cached_timeframes(symbol: str, closed_only: bool = True) -> dict[str, pd.DataFrame]:
+    """Cache multi-timeframe candles for 60s so switching pages does not re-download."""
     return fetch_all_timeframes(symbol, closed_only=closed_only)
 
 
 def _get_timeframes(symbol: str, closed_only: bool = True) -> dict[str, pd.DataFrame]:
-    frames = _cached_timeframes_raw(symbol, closed_only=closed_only)
+    frames = _cached_timeframes(symbol, closed_only=closed_only)
     df5 = frames.get("5M")
     if df5 is None or df5.empty:
-        _cached_timeframes_raw.clear()
+        _cached_timeframes.clear()
         frames = fetch_all_timeframes(symbol, closed_only=closed_only)
     return frames
 
@@ -603,7 +604,7 @@ def render_dashboard():
     st.subheader(f"{st.session_state.symbol} market")
 
     try:
-        frames = _cached_timeframes(st.session_state.symbol, closed_only=True)
+        frames = _get_timeframes(st.session_state.symbol, closed_only=True)
         if "5M" not in frames or frames["5M"].empty:
             st.error("No 5M market data.")
             return
@@ -640,7 +641,7 @@ def render_chart_page():
         )
 
     try:
-        frames = _cached_timeframes(st.session_state.symbol, closed_only=True)
+        frames = _get_timeframes(st.session_state.symbol, closed_only=True)
         fig = build_chart(frames, st.session_state.symbol)
         st.plotly_chart(
             fig,
