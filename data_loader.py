@@ -1,28 +1,40 @@
 """
 data_loader.py — DESTINY SCALP market data engine.
 
-Current provider:
-    Yahoo Finance via yfinance.
+Provider:
+    Twelve Data
 
-Important:
-    GC=F = COMEX Gold Futures, NOT spot XAUUSD.
+Symbols:
+    XAU/USD  = Gold Spot
+    BTC/USD  = Bitcoin
 
-Supported:
+Timeframes:
     4H
     1H
     15M
     5M
+
+Important:
+    Strategy decisions use CLOSED candles only.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime, timezone
 
 import pandas as pd
-import yfinance as yf
+import requests
 
-from config import INTERVAL_MAP, OHLCV, TF_MINUTES
+from config import (
+    INTERVAL_MAP,
+    OHLCV,
+    TF_MINUTES,
+    TWELVE_DATA_BASE_URL,
+    TWELVE_DATA_API_KEY_ENV,
+    DATA_OUTPUTSIZE,
+)
 
 log = logging.getLogger("scalp_data")
 
@@ -38,14 +50,9 @@ SUPPORTED_TIMEFRAMES = (
     "5M",
 )
 
-# Yahoo Finance can reject some long intraday requests.
-# These periods are intentionally conservative.
-SAFE_PERIODS = {
-    "4H": "120d",
-    "1H": "60d",
-    "15M": "60d",
-    "5M": "60d",
-}
+REQUEST_TIMEOUT = 20
+
+RETRY_COUNT = 2
 
 
 # ============================================================
@@ -63,6 +70,25 @@ def _utc_timestamp(value) -> pd.Timestamp:
         return ts.tz_localize("UTC")
 
     return ts.tz_convert("UTC")
+
+
+# ============================================================
+# API KEY
+# ============================================================
+
+def _get_api_key() -> str:
+    api_key = os.getenv(
+        TWELVE_DATA_API_KEY_ENV,
+        "",
+    ).strip()
+
+    if not api_key:
+        raise RuntimeError(
+            f"Missing {TWELVE_DATA_API_KEY_ENV}. "
+            "Add your Twelve Data API key to Railway Variables."
+        )
+
+    return api_key
 
 
 # ============================================================
@@ -101,31 +127,28 @@ def _clean_ohlcv(
     out = df.copy()
 
     # --------------------------------------------------------
-    # Flatten Yahoo MultiIndex
+    # Normalize column names
     # --------------------------------------------------------
 
-    if isinstance(
-        out.columns,
-        pd.MultiIndex,
-    ):
-        flattened = []
+    rename_map = {}
 
-        for col in out.columns:
-            if isinstance(col, tuple):
-                # Yahoo commonly returns:
-                # ("Open", "GC=F")
-                # ("High", "GC=F")
-                flattened.append(col[0])
-            else:
-                flattened.append(col)
+    for col in out.columns:
+        name = str(col).strip().lower()
 
-        out.columns = flattened
+        if name == "open":
+            rename_map[col] = "Open"
+        elif name == "high":
+            rename_map[col] = "High"
+        elif name == "low":
+            rename_map[col] = "Low"
+        elif name == "close":
+            rename_map[col] = "Close"
+        elif name == "volume":
+            rename_map[col] = "Volume"
 
-    # Remove duplicate columns.
-    out = out.loc[
-        :,
-        ~out.columns.duplicated(),
-    ]
+    out = out.rename(
+        columns=rename_map
+    )
 
     # --------------------------------------------------------
     # Required columns
@@ -153,7 +176,7 @@ def _clean_ohlcv(
         out["Volume"] = 0.0
 
     # --------------------------------------------------------
-    # Select OHLCV
+    # Select columns
     # --------------------------------------------------------
 
     try:
@@ -166,11 +189,12 @@ def _clean_ohlcv(
                 "Volume",
             ]
         ].copy()
+
     except Exception:
         return _empty()
 
     # --------------------------------------------------------
-    # Numeric
+    # Numeric conversion
     # --------------------------------------------------------
 
     for col in OHLCV:
@@ -192,17 +216,16 @@ def _clean_ohlcv(
         return _empty()
 
     # --------------------------------------------------------
-    # Index
+    # UTC index
     # --------------------------------------------------------
 
     try:
-        idx = pd.to_datetime(
+        out.index = pd.to_datetime(
             out.index,
             utc=True,
             errors="coerce",
         )
 
-        out.index = idx
     except Exception:
         return _empty()
 
@@ -219,7 +242,7 @@ def _clean_ohlcv(
     out = out.sort_index()
 
     # --------------------------------------------------------
-    # Optional tail
+    # Tail
     # --------------------------------------------------------
 
     if (
@@ -255,6 +278,7 @@ def _drop_forming_bar(
         last_ts = _utc_timestamp(
             out.index[-1]
         )
+
     except Exception:
         return out
 
@@ -262,7 +286,7 @@ def _drop_forming_bar(
         _utc_now()
     )
 
-    # If candle has not finished, remove it.
+    # Candle is still forming.
     if (
         last_ts
         + pd.Timedelta(
@@ -276,129 +300,185 @@ def _drop_forming_bar(
 
 
 # ============================================================
-# RESAMPLE
+# TWELVE DATA REQUEST
 # ============================================================
 
-def _resample(
-    df: pd.DataFrame,
-    rule: str,
-) -> pd.DataFrame:
-
-    if df is None or df.empty:
-        return _empty()
-
-    try:
-        source = _clean_ohlcv(df)
-
-        if source.empty:
-            return _empty()
-
-        result = (
-            source.resample(
-                rule,
-                label="left",
-                closed="left",
-                origin="start_day",
-            )
-            .agg(
-                {
-                    "Open": "first",
-                    "High": "max",
-                    "Low": "min",
-                    "Close": "last",
-                    "Volume": "sum",
-                }
-            )
-        )
-
-        result = result.dropna(
-            subset=[
-                "Open",
-                "High",
-                "Low",
-                "Close",
-            ]
-        )
-
-        return _clean_ohlcv(result)
-
-    except Exception as exc:
-        log.exception(
-            "Resampling failed: %s",
-            exc,
-        )
-
-        return _empty()
-
-
-# ============================================================
-# YAHOO DOWNLOAD
-# ============================================================
-
-def _download_yahoo(
+def _request_time_series(
     symbol: str,
     interval: str,
-    period: str,
+    outputsize: int,
 ) -> pd.DataFrame:
 
-    log.info(
-        "Yahoo download: %s | interval=%s | period=%s",
-        symbol,
-        interval,
-        period,
+    api_key = _get_api_key()
+
+    url = (
+        f"{TWELVE_DATA_BASE_URL.rstrip('/')}"
+        "/time_series"
     )
 
-    try:
-        data = yf.download(
-            tickers=symbol,
-            period=period,
-            interval=interval,
-            auto_adjust=False,
-            actions=False,
-            progress=False,
-            threads=False,
-            group_by="column",
-        )
+    params = {
+        "symbol": symbol,
+        "interval": interval,
+        "outputsize": int(outputsize),
+        "apikey": api_key,
+        "format": "JSON",
+    }
 
-        cleaned = _clean_ohlcv(data)
+    last_error = None
 
-        if not cleaned.empty:
+    for attempt in range(
+        1,
+        RETRY_COUNT + 1,
+    ):
+
+        try:
+
+            response = requests.get(
+                url,
+                params=params,
+                timeout=REQUEST_TIMEOUT,
+            )
+
+            response.raise_for_status()
+
+            payload = response.json()
+
+            # ------------------------------------------------
+            # Twelve Data API error
+            # ------------------------------------------------
+
+            if isinstance(
+                payload,
+                dict,
+            ):
+
+                if payload.get("status") == "error":
+
+                    message = payload.get(
+                        "message",
+                        "Unknown Twelve Data error",
+                    )
+
+                    code = payload.get(
+                        "code",
+                        "unknown",
+                    )
+
+                    raise RuntimeError(
+                        f"Twelve Data error "
+                        f"{code}: {message}"
+                    )
+
+                values = payload.get(
+                    "values"
+                )
+
+            else:
+                values = None
+
+            if not values:
+                raise RuntimeError(
+                    f"No price data returned "
+                    f"for {symbol} {interval}."
+                )
+
+            # ------------------------------------------------
+            # Convert response
+            # ------------------------------------------------
+
+            rows = []
+
+            for item in values:
+
+                if not isinstance(
+                    item,
+                    dict,
+                ):
+                    continue
+
+                dt = item.get(
+                    "datetime"
+                )
+
+                if not dt:
+                    continue
+
+                rows.append(
+                    {
+                        "Datetime": dt,
+                        "Open": item.get(
+                            "open"
+                        ),
+                        "High": item.get(
+                            "high"
+                        ),
+                        "Low": item.get(
+                            "low"
+                        ),
+                        "Close": item.get(
+                            "close"
+                        ),
+                        "Volume": item.get(
+                            "volume",
+                            0,
+                        ),
+                    }
+                )
+
+            if not rows:
+                raise RuntimeError(
+                    f"Empty OHLC response "
+                    f"for {symbol} {interval}."
+                )
+
+            df = pd.DataFrame(
+                rows
+            )
+
+            df = df.set_index(
+                "Datetime"
+            )
+
+            cleaned = _clean_ohlcv(
+                df
+            )
+
+            if cleaned.empty:
+                raise RuntimeError(
+                    f"Invalid OHLC data "
+                    f"for {symbol} {interval}."
+                )
+
+            log.info(
+                "Twelve Data loaded: "
+                "%s | %s | %d candles",
+                symbol,
+                interval,
+                len(cleaned),
+            )
+
             return cleaned
 
-    except Exception as exc:
-        log.warning(
-            "yf.download failed for %s: %s",
-            symbol,
-            exc,
-        )
+        except Exception as exc:
 
-    # --------------------------------------------------------
-    # Fallback
-    # --------------------------------------------------------
+            last_error = exc
 
-    try:
-        ticker = yf.Ticker(symbol)
+            log.warning(
+                "Twelve Data request failed "
+                "(attempt %d/%d): "
+                "%s %s — %s",
+                attempt,
+                RETRY_COUNT,
+                symbol,
+                interval,
+                exc,
+            )
 
-        data = ticker.history(
-            period=period,
-            interval=interval,
-            auto_adjust=False,
-            actions=False,
-        )
-
-        cleaned = _clean_ohlcv(data)
-
-        if not cleaned.empty:
-            return cleaned
-
-    except Exception as exc:
-        log.warning(
-            "Ticker.history failed for %s: %s",
-            symbol,
-            exc,
-        )
-
-    return _empty()
+    raise RuntimeError(
+        f"Unable to load "
+        f"{symbol} {interval}: "
+        f"{last_error}"
+    )
 
 
 # ============================================================
@@ -427,6 +507,7 @@ def fetch_ohlcv(
     ).upper()
 
     if timeframe not in SUPPORTED_TIMEFRAMES:
+
         raise ValueError(
             f"Unsupported timeframe "
             f"{timeframe!r}. "
@@ -449,89 +530,53 @@ def fetch_ohlcv(
     )
 
     if not interval:
+
         raise ValueError(
             f"No interval configured "
             f"for {timeframe}"
         )
 
-    # Use a safe period rather than
-    # blindly trusting a potentially
-    # unsupported config period.
-    period = SAFE_PERIODS.get(
+    outputsize = DATA_OUTPUTSIZE.get(
         timeframe,
-        cfg.get(
-            "period",
-            "30d",
-        ),
+        1000,
     )
 
-    needs_resample = bool(
-        cfg.get(
-            "resample",
-            False,
+    log.info(
+        "Fetching %s | %s | interval=%s | outputsize=%s",
+        symbol,
+        timeframe,
+        interval,
+        outputsize,
+    )
+
+    # --------------------------------------------------------
+    # Request
+    # --------------------------------------------------------
+
+    try:
+
+        df = _request_time_series(
+            symbol=symbol,
+            interval=interval,
+            outputsize=outputsize,
         )
-    )
 
-    resample_rule = cfg.get(
-        "resample_rule"
-    )
+    except Exception as exc:
 
-    # --------------------------------------------------------
-    # Fetch source data
-    # --------------------------------------------------------
-
-    raw = _download_yahoo(
-        symbol=symbol,
-        interval=interval,
-        period=period,
-    )
-
-    if raw.empty:
         log.error(
-            "NO DATA: %s %s",
+            "DATA FAILURE: %s %s — %s",
             symbol,
             timeframe,
+            exc,
         )
 
         return _empty()
-
-    # --------------------------------------------------------
-    # 4H
-    #
-    # Download 1H, remove the unfinished
-    # 1H candle, then build confirmed 4H.
-    # --------------------------------------------------------
-
-    if needs_resample:
-
-        if closed_only:
-            raw = _drop_forming_bar(
-                raw,
-                60,
-            )
-
-        if raw.empty:
-            return _empty()
-
-        if not resample_rule:
-            raise ValueError(
-                f"Missing resample_rule "
-                f"for {timeframe}"
-            )
-
-        df = _resample(
-            raw,
-            resample_rule,
-        )
-
-    else:
-        df = raw
 
     if df.empty:
         return _empty()
 
     # --------------------------------------------------------
-    # Remove unfinished final candle.
+    # Remove forming candle
     # --------------------------------------------------------
 
     if closed_only:
@@ -542,30 +587,42 @@ def fetch_ohlcv(
         )
 
         if minutes > 0:
+
             df = _drop_forming_bar(
                 df,
                 minutes,
             )
 
+    if df.empty:
+        return _empty()
+
     # --------------------------------------------------------
     # Final cleanup
     # --------------------------------------------------------
 
-    df = _clean_ohlcv(df)
+    df = _clean_ohlcv(
+        df
+    )
 
     if df.empty:
         return _empty()
+
+    # --------------------------------------------------------
+    # Tail
+    # --------------------------------------------------------
 
     if (
         tail is not None
         and int(tail) > 0
     ):
+
         df = df.tail(
             int(tail)
         )
 
     log.info(
-        "Loaded %s %s: %d closed candles | %s → %s",
+        "Loaded %s %s: "
+        "%d CLOSED candles | %s → %s",
         symbol,
         timeframe,
         len(df),
@@ -577,7 +634,7 @@ def fetch_ohlcv(
 
 
 # ============================================================
-# ALL TIMEFRAMES
+# FETCH ALL TIMEFRAMES
 # ============================================================
 
 def fetch_all_timeframes(
@@ -586,7 +643,14 @@ def fetch_all_timeframes(
     closed_only=True,
 ):
     """
-    Fetch all four strategy timeframes.
+    Fetch:
+
+        4H
+        1H
+        15M
+        5M
+
+    for one symbol.
     """
 
     result = {}
@@ -594,6 +658,7 @@ def fetch_all_timeframes(
     for timeframe in SUPPORTED_TIMEFRAMES:
 
         try:
+
             result[timeframe] = fetch_ohlcv(
                 symbol,
                 timeframe,
@@ -601,6 +666,7 @@ def fetch_all_timeframes(
             )
 
         except Exception as exc:
+
             log.exception(
                 "Failed loading %s %s",
                 symbol,
