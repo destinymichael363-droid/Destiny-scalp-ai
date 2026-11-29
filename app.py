@@ -96,9 +96,17 @@ st.set_page_config(
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def _cached_timeframes(symbol: str, closed_only: bool = True) -> dict[str, pd.DataFrame]:
-    """Cache multi-timeframe candles for 60s so switching pages does not re-download."""
+def _cached_timeframes_raw(symbol: str, closed_only: bool = True) -> dict[str, pd.DataFrame]:
     return fetch_all_timeframes(symbol, closed_only=closed_only)
+
+
+def _get_timeframes(symbol: str, closed_only: bool = True) -> dict[str, pd.DataFrame]:
+    frames = _cached_timeframes_raw(symbol, closed_only=closed_only)
+    df5 = frames.get("5M")
+    if df5 is None or df5.empty:
+        _cached_timeframes_raw.clear()
+        frames = fetch_all_timeframes(symbol, closed_only=closed_only)
+    return frames
 
 
 DEFAULTS = {
