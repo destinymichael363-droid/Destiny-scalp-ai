@@ -66,7 +66,7 @@ def _drop_forming_bar(df: pd.DataFrame, bar_minutes: int) -> pd.DataFrame:
     return df
 
 def _fetch_twelvedata(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
-    api_key = os.getenv(TWELVE_DATA_API_KEY).strip()
+    api_key = os.getenv("TWELVE_DATA_API_KEY").strip()
     if not api_key:
         raise ValueError("Twelve Data API key missing")
         
