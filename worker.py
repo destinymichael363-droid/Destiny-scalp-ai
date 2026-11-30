@@ -71,11 +71,11 @@ def send_telegram_alert(token, chat_id, message):
         pass
 
 # Inside auto_execute_signal, after successfully opening:
-send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"🟢 OPENED {signal.symbol} {signal.direction} @ {entry}")   
-    for user in traders:
-        try:
-            with account_lock(user):
-                acct = load_account(user)
+send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"🟢 OPENED {signal.symbol} {signal.direction} @ {entry}")
+for user in traders:
+    try:
+        with account_lock(user):
+            acct = load_account(user)
                 risk_usd = acct.balance * (DEFAULT_RISK_PCT / 100.0)
                 allowed, why = can_open_new_position(acct, signal.symbol, signal.direction, risk_usd)
                 if not allowed: continue
