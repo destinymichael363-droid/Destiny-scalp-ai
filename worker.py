@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import time
+import requests
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
