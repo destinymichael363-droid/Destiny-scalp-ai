@@ -6,7 +6,7 @@ import requests
 import pandas as pd
 import yfinance as yf
 
-from config import OHLCV, TF_MINUTES, INTERVAL_MAP, TWELVE_DATA_API_KEY_ENV
+from config import OHLCV, TF_MINUTES, INTERVAL_MAP
 
 log = logging.getLogger("scalp_data")
 SUPPORTED_TIMEFRAMES = ("4H", "1H", "15M", "5M")
