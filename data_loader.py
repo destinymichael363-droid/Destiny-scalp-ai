@@ -66,9 +66,10 @@ def _drop_forming_bar(df: pd.DataFrame, bar_minutes: int) -> pd.DataFrame:
     return df
 
 def _fetch_twelvedata(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
-    api_key = os.getenv("TWELVE_DATA_API_KEY").strip()
+    api_key = (os.getenv("TWELVE_DATA_API_KEY") or "").strip()
     if not api_key:
         raise ValueError("Twelve Data API key missing")
+
         
     interval = INTERVAL_MAP[timeframe]["interval"]
     url = "https://api.twelvedata.com/time_series"
