@@ -59,7 +59,18 @@ def discover_traders() -> list[str]:
 def auto_execute(signal, traders: list[str], state: dict) -> str:
     if not traders: return "no_trader"
     executed = []
-    
+ import requests
+
+def send_telegram_alert(token, chat_id, message):
+    if not token or not chat_id: return
+    try:
+        url = f"https://api.telegram.org/bot{token}/sendMessage"
+        requests.post(url, json={"chat_id": chat_id, "text": message}, timeout=5)
+    except Exception:
+        pass
+
+# Inside auto_execute_signal, after successfully opening:
+send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"🟢 OPENED {signal.symbol} {signal.direction} @ {entry}")   
     for user in traders:
         try:
             with account_lock(user):
