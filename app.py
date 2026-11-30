@@ -111,6 +111,8 @@ def build_chart(frames: dict, symbol: str):
 
 def render_dashboard():
     state = load_state()
+    
+    # Use a unique key for the metrics to avoid duplicate ID errors
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Worker", str(state.get("status", "idle")).upper())
     c2.metric("Cycles", state.get("cycle_count", 0))
@@ -118,20 +120,52 @@ def render_dashboard():
     c4.metric("Warnings", len(state.get("warnings", [])))
     
     st.divider()
-    if st.button("🔍 Run Manual Scan", type="primary"):
+    if st.button("🔍 Run Manual Scan", type="primary", key="manual_scan_btn"):
         with st.spinner("Scanning..."):
-            scan_once()
-            st.rerun()
+            if CORE_OK:
+                scan_once()
+                st.rerun()
+            else:
+                st.error("Core modules not loaded.")
 
     st.divider()
-    st.subheader("Account")
+    st.subheader("Virtual Account")
     if CORE_OK:
         with account_lock(st.session_state.username):
             acct = load_account(st.session_state.username)
-        st.metric("Balance", f"${acct.balance:,.2f}")
+        
+        col1, col2 = st.columns(2)
+        col1.metric("Balance", f"${acct.balance:,.2f}")
+        col2.metric("Starting Balance", f"${acct.starting_balance:,.2f}")
+        
         if acct.positions:
+            st.write("### Open Positions")
             st.dataframe(pd.DataFrame([p.to_dict() for p in acct.positions]), width="stretch", hide_index=True)
-
+        else:
+            st.info("No open positions.")
+            
+        if acct.trade_history:
+            st.write("### Trade History")
+            st.dataframe(pd.DataFrame(acct.trade_history), width="stretch", hide_index=True)
+    st.divider()
+    st.subheader("Virtual Account")
+    if CORE_OK:
+        with account_lock(st.session_state.username):
+            acct = load_account(st.session_state.username)
+        
+        col1, col2 = st.columns(2)
+        col1.metric("Balance", f"${acct.balance:,.2f}")
+        col2.metric("Starting Balance", f"${acct.starting_balance:,.2f}")
+        
+        if acct.positions:
+            st.write("### Open Positions")
+            st.dataframe(pd.DataFrame([p.to_dict() for p in acct.positions]), width="stretch", hide_index=True)
+        else:
+            st.info("No open positions.")
+            
+        if acct.trade_history:
+            st.write("### Trade History")
+            st.dataframe(pd.DataFrame(acct.trade_history), width="stretch", hide_index=True)
 def render_chart():
     if not CORE_OK: return
     frames = _cached_tf(st.session_state.symbol)
