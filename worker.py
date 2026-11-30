@@ -60,7 +60,7 @@ def discover_traders() -> list[str]:
 def auto_execute(signal, traders: list[str], state: dict) -> str:
     if not traders: return "no_trader"
     executed = []
-import requests
+    import requests
 
 def send_telegram_alert(token, chat_id, message):
     if not token or not chat_id: return
