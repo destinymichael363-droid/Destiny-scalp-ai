@@ -153,3 +153,25 @@ elif st.session_state.page == "Chart": render_chart()
 elif st.session_state.page == "Signals": render_signals()
 elif st.session_state.page == "Backtest": st.info("Backtest coming soon.")
 elif st.session_state.page == "Settings": render_settings()
+def render_account():
+    st.subheader("Virtual Account")
+    if not CORE_OK: return
+    with account_lock(st.session_state.username):
+        acct = load_account(st.session_state.username)
+    
+    c1, c2 = st.columns(2)
+    c1.metric("Balance", f"${acct.balance:,.2f}")
+    c2.metric("Starting Balance", f"${acct.starting_balance:,.2f}")
+    
+    if acct.positions:
+        st.write("### Open Positions")
+        st.dataframe(pd.DataFrame([p.to_dict() for p in acct.positions]), width="stretch", hide_index=True)
+    else:
+        st.info("No open positions.")
+        
+    if acct.trade_history:
+        st.write("### Trade History")
+        st.dataframe(pd.DataFrame(acct.trade_history), width="stretch", hide_index=True)
+
+# Add this to the routing at the bottom:
+elif st.session_state.page == "Account": render_account()
