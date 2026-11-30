@@ -9,14 +9,16 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 from config import (
-    APP_NAME, ATR_LENGTH, DATA_SOURCE_NAME, DEFAULT_RISK_PCT,
-    GOLD_SYMBOL, MAX_TRADES_PER_DAY, RR_TARGET, SESSION_END_UTC,
-    SESSION_START_UTC, SWEEP_PIVOT_STRENGTH, WATCHLIST,
+    APP_NAME, DATA_SOURCE_NAME, GOLD_SYMBOL, RR_TARGET, 
+    SESSION_START_UTC, SESSION_END_UTC, WATCHLIST
 )
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("scalp_app")
 
+# ============================================================
+# IMPORTS
+# ============================================================
 try:
     from broker import account_lock, load_account
     from worker import scan_once
@@ -30,6 +32,9 @@ except Exception as e:
     CORE_OK = False
     log.exception("Imports failed")
 
+# ============================================================
+# PAGE CONFIG & STATE
+# ============================================================
 st.set_page_config(page_title=APP_NAME, page_icon="⚡", layout="wide")
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -40,9 +45,12 @@ DEFAULTS = {"username": "default", "page": "Dashboard", "symbol": GOLD_SYMBOL}
 for k, v in DEFAULTS.items():
     if k not in st.session_state: st.session_state[k] = v
 
-PAGES = ["Dashboard", "Chart", "Signals", "Backtest", "Settings"]
+PAGES = ["Dashboard", "Chart", "Account", "Signals", "Settings"]
 current = st.session_state.page if st.session_state.page in PAGES else "Dashboard"
 
+# ============================================================
+# SIDEBAR
+# ============================================================
 st.sidebar.title(f"⚡ {APP_NAME}")
 st.sidebar.caption("4H -> 1H -> 15M -> 5M Cascade")
 st.sidebar.divider()
@@ -72,6 +80,9 @@ def load_state():
         except: pass
     return {"status": "idle", "cycle_count": 0, "signals": [], "warnings": []}
 
+# ============================================================
+# CHART BUILDER
+# ============================================================
 def build_chart(frames: dict, symbol: str):
     df5 = frames.get("5M")
     if df5 is None or df5.empty: return go.Figure()
@@ -83,7 +94,7 @@ def build_chart(frames: dict, symbol: str):
         x=x, open=df5["Open"], high=df5["High"], low=df5["Low"], close=df5["Close"],
         increasing=dict(line=dict(width=1.5)), decreasing=dict(line=dict(width=1.5)), showlegend=False
     ), row=1, col=1)
-    PAGES = ["Dashboard", "Chart", "Account", "Signals", "Backtest", "Settings"]
+    
     colors = ["#26a69a" if c >= o else "#ef5350" for o, c in zip(df5["Open"], df5["Close"])]
     fig.add_trace(go.Bar(x=x, y=df5["Volume"], marker_color=colors, opacity=0.4, showlegend=False), row=2, col=1)
 
@@ -95,6 +106,7 @@ def build_chart(frames: dict, symbol: str):
     fig.update_xaxes(gridcolor="#1f2530")
     fig.update_yaxes(gridcolor="#1f2530", side="right")
     
+    # Draw 1H Premium/Discount
     if CORE_OK:
         df1h = frames.get("1H")
         if df1h is not None and not df1h.empty:
@@ -102,6 +114,7 @@ def build_chart(frames: dict, symbol: str):
             if pd_zone:
                 fig.add_hline(y=pd_zone["mid"], line=dict(color="#facc15", width=1, dash="dot"), row=1, col=1)
                 
+        # Draw 5M Setup
         setup = detect_5m_setup(df5)
         if setup:
             fig.add_hrect(y0=setup["ob_low"], y1=setup["ob_high"], fillcolor="rgba(38,166,154,0.15)", line_width=1, row=1, col=1)
@@ -109,10 +122,11 @@ def build_chart(frames: dict, symbol: str):
 
     return fig
 
+# ============================================================
+# PAGES
+# ============================================================
 def render_dashboard():
     state = load_state()
-    
-    # Use a unique key for the metrics to avoid duplicate ID errors
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Worker", str(state.get("status", "idle")).upper())
     c2.metric("Cycles", state.get("cycle_count", 0))
@@ -120,7 +134,7 @@ def render_dashboard():
     c4.metric("Warnings", len(state.get("warnings", [])))
     
     st.divider()
-    if st.button("🔍 Run Manual Scan", type="primary", key="manual_scan_btn"):
+    if st.button("🔍 Run Manual Scan", type="primary", key="btn_scan_dash"):
         with st.spinner("Scanning..."):
             if CORE_OK:
                 scan_once()
@@ -128,70 +142,15 @@ def render_dashboard():
             else:
                 st.error("Core modules not loaded.")
 
-    st.divider()
-    st.subheader("Virtual Account")
-    if CORE_OK:
-        with account_lock(st.session_state.username):
-            acct = load_account(st.session_state.username)
-        
-        col1, col2 = st.columns(2)
-        col1.metric("Balance", f"${acct.balance:,.2f}")
-        col2.metric("Starting Balance", f"${acct.starting_balance:,.2f}")
-        
-        if acct.positions:
-            st.write("### Open Positions")
-            st.dataframe(pd.DataFrame([p.to_dict() for p in acct.positions]), width="stretch", hide_index=True)
-        else:
-            st.info("No open positions.")
-            
-        if acct.trade_history:
-            st.write("### Trade History")
-            st.dataframe(pd.DataFrame(acct.trade_history), width="stretch", hide_index=True)
-    st.divider()
-    st.subheader("Virtual Account")
-    if CORE_OK:
-        with account_lock(st.session_state.username):
-            acct = load_account(st.session_state.username)
-        
-        col1, col2 = st.columns(2)
-        col1.metric("Balance", f"${acct.balance:,.2f}")
-        col2.metric("Starting Balance", f"${acct.starting_balance:,.2f}")
-        
-        if acct.positions:
-            st.write("### Open Positions")
-            st.dataframe(pd.DataFrame([p.to_dict() for p in acct.positions]), width="stretch", hide_index=True)
-        else:
-            st.info("No open positions.")
-            
-        if acct.trade_history:
-            st.write("### Trade History")
-            st.dataframe(pd.DataFrame(acct.trade_history), width="stretch", hide_index=True)
 def render_chart():
-    if not CORE_OK: return
+    if not CORE_OK: 
+        st.error("Data modules missing.")
+        return
     frames = _cached_tf(st.session_state.symbol)
     fig = build_chart(frames, st.session_state.symbol)
     st.plotly_chart(fig, width="stretch", config={"scrollZoom": True})
 
-def render_signals():
-    state = load_state()
-    signals = state.get("signals", [])
-    if not signals: st.info("No signals yet.")
-    else:
-        st.dataframe(pd.DataFrame(signals), width="stretch", hide_index=True)
-
-def render_settings():
-    st.json({"App": APP_NAME, "RR": RR_TARGET, "Max Trades": MAX_TRADES_PER_DAY})
-
-if st.session_state.page == "Dashboard": render_dashboard()
-elif st.session_state.page == "Chart": render_chart()
-elif st.session_state.page == "Signals": render_signals()
-elif st.session_state.page == "Backtest": st.info("Backtest coming soon.")
-elif st.session_state.page == "Settings": render_settings()
-# ============================================================
-# ROUTING (Place this at the very bottom of app.py)
-# ============================================================
-
-def render_account_page():
+def render_account():
     st.subheader("Virtual Account")
     if not CORE_OK: return
     with account_lock(st.session_state.username):
@@ -211,15 +170,22 @@ def render_account_page():
         st.write("### Trade History")
         st.dataframe(pd.DataFrame(acct.trade_history), width="stretch", hide_index=True)
 
-if st.session_state.page == "Dashboard": 
-    render_dashboard()
-elif st.session_state.page == "Chart": 
-    render_chart()
-elif st.session_state.page == "Account": 
-    render_account_page()
-elif st.session_state.page == "Signals": 
-    render_signals()
-elif st.session_state.page == "Backtest": 
-    st.info("Backtest coming soon.")
-elif st.session_state.page == "Settings": 
-    render_settings()
+def render_signals():
+    state = load_state()
+    signals = state.get("signals", [])
+    if not signals: 
+        st.info("No signals yet.")
+    else:
+        st.dataframe(pd.DataFrame(signals), width="stretch", hide_index=True)
+
+def render_settings():
+    st.json({"App": APP_NAME, "RR": RR_TARGET, "Data": DATA_SOURCE_NAME})
+
+# ============================================================
+# ROUTING
+# ============================================================
+if st.session_state.page == "Dashboard": render_dashboard()
+elif st.session_state.page == "Chart": render_chart()
+elif st.session_state.page == "Account": render_account()
+elif st.session_state.page == "Signals": render_signals()
+elif st.session_state.page == "Settings": render_settings()
