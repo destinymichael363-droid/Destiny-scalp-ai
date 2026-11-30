@@ -83,7 +83,7 @@ def build_chart(frames: dict, symbol: str):
         x=x, open=df5["Open"], high=df5["High"], low=df5["Low"], close=df5["Close"],
         increasing=dict(line=dict(width=1.5)), decreasing=dict(line=dict(width=1.5)), showlegend=False
     ), row=1, col=1)
-    
+    PAGES = ["Dashboard", "Chart", "Account", "Signals", "Backtest", "Settings"]
     colors = ["#26a69a" if c >= o else "#ef5350" for o, c in zip(df5["Open"], df5["Close"])]
     fig.add_trace(go.Bar(x=x, y=df5["Volume"], marker_color=colors, opacity=0.4, showlegend=False), row=2, col=1)
 
@@ -153,7 +153,11 @@ elif st.session_state.page == "Chart": render_chart()
 elif st.session_state.page == "Signals": render_signals()
 elif st.session_state.page == "Backtest": st.info("Backtest coming soon.")
 elif st.session_state.page == "Settings": render_settings()
-def render_account():
+# ============================================================
+# ROUTING (Place this at the very bottom of app.py)
+# ============================================================
+
+def render_account_page():
     st.subheader("Virtual Account")
     if not CORE_OK: return
     with account_lock(st.session_state.username):
@@ -173,5 +177,15 @@ def render_account():
         st.write("### Trade History")
         st.dataframe(pd.DataFrame(acct.trade_history), width="stretch", hide_index=True)
 
-# Add this to the routing at the bottom:
-elif st.session_state.page == "Account": render_account()
+if st.session_state.page == "Dashboard": 
+    render_dashboard()
+elif st.session_state.page == "Chart": 
+    render_chart()
+elif st.session_state.page == "Account": 
+    render_account_page()
+elif st.session_state.page == "Signals": 
+    render_signals()
+elif st.session_state.page == "Backtest": 
+    st.info("Backtest coming soon.")
+elif st.session_state.page == "Settings": 
+    render_settings()
