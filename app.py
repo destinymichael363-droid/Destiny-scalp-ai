@@ -86,12 +86,13 @@ def load_state():
 # ============================================================
 # CHART BUILDER
 # ============================================================
-def build_chart(frames: dict, symbol: str, selected_tf: str):
+def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int):
     df = frames.get(selected_tf)
     if df is None or df.empty: 
         return go.Figure()
 
-    df = df.tail(150)
+    # Use the dynamic lookback value here
+    df = df.tail(lookback_bars)
     x = pd.to_datetime(df.index)
     
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.8, 0.2], vertical_spacing=0.03)
@@ -106,9 +107,25 @@ def build_chart(frames: dict, symbol: str, selected_tf: str):
     colors = ["#26a69a" if c >= o else "#ef5350" for o, c in zip(df["Open"], df["Close"])]
     fig.add_trace(go.Bar(x=x, y=df["Volume"], marker_color=colors, opacity=0.4, showlegend=False), row=2, col=1)
 
+    # --- ADD LIVE CURRENT PRICE LINE ---
+    current_price = float(df["Close"].iloc[-1])
+    prev_price = float(df["Close"].iloc[-2]) if len(df) > 1 else current_price
+    price_color = "#26a69a" if current_price >= prev_price else "#ef5350"
+
+    fig.add_hline(
+        y=current_price, 
+        line=dict(color=price_color, width=1.5, dash="dot"),
+        annotation_text=f" {current_price:,.5f} ", 
+        annotation_position="top right",
+        annotation_font=dict(color="#ffffff", size=12),
+        annotation_bgcolor=price_color,
+        row=1, col=1
+    )
+
+    # --- ADD BOS & LIQUIDITY ---
     if CORE_OK:
-        # --- BOS & LIQUIDITY ---
         highs, lows = _find_pivots(df, 3)
+        
         for idx, price in highs[-5:]:
             fig.add_hline(y=price, line=dict(color="#2962FF", width=1, dash="dash"), row=1, col=1)
         for idx, price in lows[-5:]:
@@ -152,78 +169,31 @@ def build_chart(frames: dict, symbol: str, selected_tf: str):
     return fig
 
 # ============================================================
-# PAGE RENDERERS
+# CHART PAGE
 # ============================================================
-def render_dashboard():
-    state = load_state()
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Worker", str(state.get("status", "idle")).upper())
-    c2.metric("Cycles", state.get("cycle_count", 0))
-    c3.metric("Signals", len(state.get("signals", [])))
-    c4.metric("Warnings", len(state.get("warnings", [])))
-    
-    st.divider()
-    if st.button("🔍 Run Manual Scan", type="primary", key="btn_scan_dash"):
-        with st.spinner("Scanning..."):
-            if CORE_OK:
-                scan_once()
-                st.rerun()
-            else:
-                st.error("Core modules not loaded. Check logs.")
-
 def render_chart():
     if not CORE_OK: 
         st.error("Data modules missing.")
         return
     
-    tf_options = ["1M", "5M", "15M", "1H", "4H"]
-    selected_tf = st.radio("Select Timeframe", tf_options, horizontal=True, index=1) 
+    # Row of selectors for Timeframe and History
+    col1, col2 = st.columns([2, 2])
+    with col1:
+        tf_options = ["1M", "5M", "15M", "1H", "4H"]
+        selected_tf = st.radio("Select Timeframe", tf_options, horizontal=True, index=1)
+    with col2:
+        # Slider to check historical data
+        lookback = st.select_slider(
+            "Historical Lookback (Candles)", 
+            options=[50, 150, 300, 500, 1000], 
+            value=150
+        )
     
     frames = _cached_tf(st.session_state.symbol)
-    fig = build_chart(frames, st.session_state.symbol, selected_tf)
+    fig = build_chart(frames, st.session_state.symbol, selected_tf, lookback)
     
     st.plotly_chart(fig, use_container_width=True, config={
         "scrollZoom": True, 
         "displayModeBar": True,
         "modeBarButtonsToRemove": ["lasso2d", "select2d"]
     })
-
-def render_account():
-    st.subheader("Virtual Account")
-    if not CORE_OK: return
-    with account_lock(st.session_state.username):
-        acct = load_account(st.session_state.username)
-    
-    c1, c2 = st.columns(2)
-    c1.metric("Balance", f"${getattr(acct, 'balance', 0):,.2f}")
-    c2.metric("Starting Balance", f"${getattr(acct, 'starting_balance', 10000.0):,.2f}")
-    
-    if acct.positions:
-        st.write("### Open Positions")
-        st.dataframe(pd.DataFrame([p.to_dict() for p in acct.positions]), use_container_width=True, hide_index=True)
-    else:
-        st.info("No open positions.")
-        
-    if acct.trade_history:
-        st.write("### Trade History")
-        st.dataframe(pd.DataFrame(acct.trade_history), use_container_width=True, hide_index=True)
-
-def render_signals():
-    state = load_state()
-    signals = state.get("signals", [])
-    if not signals: 
-        st.info("No signals yet.")
-    else:
-        st.dataframe(pd.DataFrame(signals), use_container_width=True, hide_index=True)
-
-def render_settings():
-    st.json({"App": APP_NAME, "RR": RR_TARGET, "Data": DATA_SOURCE_NAME})
-
-# ============================================================
-# ROUTING
-# ============================================================
-if st.session_state.page == "Dashboard": render_dashboard()
-elif st.session_state.page == "Chart": render_chart()
-elif st.session_state.page == "Account": render_account()
-elif st.session_state.page == "Signals": render_signals()
-elif st.session_state.page == "Settings": render_settings()
