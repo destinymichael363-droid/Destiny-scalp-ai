@@ -6,15 +6,15 @@ import numpy as np
 import pandas as pd
 
 from config import (
-    ATR_LENGTH, SESSION_START_UTC, SESSION_END_UTC, USE_SESSION_FILTER,
+    SESSION_START_UTC, SESSION_END_UTC, USE_SESSION_FILTER,
     RR_TARGET, SL_ATR_BUFFER
 )
 
 # ---------------------------------------------------------
 # STRATEGY SETTINGS (Pine Script Translations)
 # ---------------------------------------------------------
+ATR_LENGTH = 14  # <--- HARDCODED HERE TO PREVENT IMPORT ERRORS
 SR_LENGTH = 8
-SR_STRENGTH = 3
 OB_LOOKBACK = 20
 MIN_OB_ATR = 0.35
 DISPLACEMENT_SEARCH = 8
@@ -59,7 +59,7 @@ class MarketAnalysis:
     premium_discount: dict = field(default_factory=dict)
     area_4h: list[Zone] = field(default_factory=list)
     valid_sweeps: list[dict] = field(default_factory=list)
-    setup_1m: dict | None = None
+    setup_5m: dict | None = None
     signal: StrategySignal | None = None
     reason: str = ""
 
@@ -94,11 +94,9 @@ def detect_sr_zones(df: pd.DataFrame, length=SR_LENGTH) -> list[Zone]:
     highs, lows = _find_pivots(df, length)
     zones = []
     
-    # Resistance (Top = pivot, Bottom = pivot - ATR)
     if highs:
         p_high = highs[-1][1]
         zones.append(Zone(p_high - atr, p_high, "resistance", -1))
-    # Support (Bottom = pivot, Top = pivot + ATR)
     if lows:
         p_low = lows[-1][1]
         zones.append(Zone(p_low, p_low + atr, "support", 1))
@@ -122,7 +120,7 @@ def detect_premium_discount(df: pd.DataFrame) -> dict:
 # =====================================================================
 # 2. LIQUIDITY SWEEP & S/R REJECTION (15M / 5M)
 # =====================================================================
-def detect_sweep_and_rejection(df: pd.DataFrame, sr_zones: list[Zone], direction: int, is_1m=False) -> bool:
+def detect_sweep_and_rejection(df: pd.DataFrame, sr_zones: list[Zone], direction: int) -> bool:
     if len(df) < 5 or not sr_zones: return False
     atr = _last_atr(df)
     if atr <= 0: return False
@@ -132,7 +130,6 @@ def detect_sweep_and_rejection(df: pd.DataFrame, sr_zones: list[Zone], direction
     last_high = float(df["High"].iloc[-1])
     last_low = float(df["Low"].iloc[-1])
     
-    # Check if current price is inside or near the S/R zone
     in_zone = False
     for z in sr_zones:
         if (last_low <= z.high and last_high >= z.low):
@@ -141,33 +138,29 @@ def detect_sweep_and_rejection(df: pd.DataFrame, sr_zones: list[Zone], direction
             
     if not in_zone: return False
 
-    # Sweep logic: Wick pushes past the pivot, but closes back inside
     if direction == 1:
-        for p_idx, p_px in lows[-5:]: # Check recent lows
-            # Swept below the low, but rejected (closed above)
+        for p_idx, p_px in lows[-5:]:
             if last_low < p_px and last_close > p_px:
                 return True
     elif direction == -1:
-        for p_idx, p_px in highs[-5:]: # Check recent highs
-            # Swept above the high, but rejected (closed below)
+        for p_idx, p_px in highs[-5:]:
             if last_high > p_px and last_close < p_px:
                 return True
                 
     return False
 
 # =====================================================================
-# 3. 1M OB + FVG OVERLAP ENTRY (Pine Script Translation)
+# 3. 5M OB + FVG OVERLAP ENTRY (Pine Script Translation)
 # =====================================================================
-def find_1m_ob_fvg_entry(df_1m: pd.DataFrame, direction: int) -> dict | None:
-    if len(df_1m) < OB_LOOKBACK + 10: return None
-    atr_val = _last_atr(df_1m)
+def find_5m_ob_fvg_entry(df_5m: pd.DataFrame, direction: int) -> dict | None:
+    if len(df_5m) < OB_LOOKBACK + 10: return None
+    atr_val = _last_atr(df_5m)
     if atr_val <= 0: return None
     
-    avg_vol = df_1m["Volume"].rolling(VOLUME_LENGTH).mean()
+    avg_vol = df_5m["Volume"].rolling(VOLUME_LENGTH).mean()
     
-    # 1. BOS Detection (using swing highs/lows)
-    highs, lows = _find_pivots(df_1m, 3)
-    close, prev = float(df_1m["Close"].iloc[-1]), float(df_1m["Close"].iloc[-2])
+    highs, lows = _find_pivots(df_5m, 3)
+    close, prev = float(df_5m["Close"].iloc[-1]), float(df_5m["Close"].iloc[-2])
     
     bos_dir = 0
     if highs and close > highs[-1][1] and prev <= highs[-1][1]: bos_dir = 1
@@ -175,8 +168,7 @@ def find_1m_ob_fvg_entry(df_1m: pd.DataFrame, direction: int) -> dict | None:
     
     if bos_dir == 0 or bos_dir != direction: return None
 
-    # 2. Displacement (Strong candle body > ATR)
-    o, h, l, c = float(df_1m["Open"].iloc[-1]), float(df_1m["High"].iloc[-1]), float(df_1m["Low"].iloc[-1]), float(df_1m["Close"].iloc[-1])
+    o, h, l, c = float(df_5m["Open"].iloc[-1]), float(df_5m["High"].iloc[-1]), float(df_5m["Low"].iloc[-1]), float(df_5m["Close"].iloc[-1])
     candle_range = h - l
     if candle_range == 0: return None
     
@@ -185,35 +177,29 @@ def find_1m_ob_fvg_entry(df_1m: pd.DataFrame, direction: int) -> dict | None:
     if bos_dir == 1 and (c - l) / candle_range < MIN_CLOSE_LOCATION: return None
     if bos_dir == -1 and (h - c) / candle_range < MIN_CLOSE_LOCATION: return None
 
-    # 3. Find OB (Opposite candle before the displacement)
     ob = None
-    for i in range(len(df_1m)-2, max(len(df_1m)-OB_LOOKBACK, -1), -1):
-        co, cc, ch, cl = float(df_1m["Open"].iloc[i]), float(df_1m["Close"].iloc[i]), float(df_1m["High"].iloc[i]), float(df_1m["Low"].iloc[i])
+    for i in range(len(df_5m)-2, max(len(df_5m)-OB_LOOKBACK, -1), -1):
+        co, cc, ch, cl = float(df_5m["Open"].iloc[i]), float(df_5m["Close"].iloc[i]), float(df_5m["High"].iloc[i]), float(df_5m["Low"].iloc[i])
         if (ch - cl) >= atr_val * MIN_OB_ATR:
             if bos_dir == 1 and cc < co: ob = (cl, ch); break
             if bos_dir == -1 and cc > co: ob = (cl, ch); break
     if not ob: return None
 
-    # 4. Find overlapping FVG
     fvg = None
-    # Bullish FVG: low of candle i > high of candle i-2
-    c3_high, c3_low = float(df_1m["High"].iloc[-3]), float(df_1m["Low"].iloc[-3])
+    c3_high, c3_low = float(df_5m["High"].iloc[-3]), float(df_5m["Low"].iloc[-3])
     if bos_dir == 1 and l > c3_high and (l - c3_high) >= atr_val * MIN_FVG_ATR:
         fvg = (c3_high, l)
-    # Bearish FVG: high of candle i < low of candle i-2
     if bos_dir == -1 and c3_low > h and (c3_low - h) >= atr_val * MIN_FVG_ATR:
         fvg = (h, c3_low)
         
     if not fvg: return None
 
-    # 5. Overlap Check
     overlap_low = max(ob[0], fvg[0])
     overlap_high = min(ob[1], fvg[1])
-    if overlap_low >= overlap_high: return None # No overlap
+    if overlap_low >= overlap_high: return None
 
-    # 6. Volume Filter
     if USE_VOLUME_FILTER:
-        current_vol = float(df_1m["Volume"].iloc[-1])
+        current_vol = float(df_5m["Volume"].iloc[-1])
         avg = float(avg_vol.iloc[-1]) if not avg_vol.empty else 0
         if avg > 0 and current_vol < (avg * MIN_FVG_VOLUME_RATIO):
             return None
@@ -224,7 +210,7 @@ def find_1m_ob_fvg_entry(df_1m: pd.DataFrame, direction: int) -> dict | None:
         "fvg_low": fvg[0], "fvg_high": fvg[1], 
         "overlap_low": overlap_low, "overlap_high": overlap_high,
         "bos_level": highs[-1][1] if bos_dir == 1 else lows[-1][1],
-        "created_time": df_1m.index[-1], "atr": atr_val
+        "created_time": df_5m.index[-1], "atr": atr_val
     }
 
 # =====================================================================
@@ -233,56 +219,45 @@ def find_1m_ob_fvg_entry(df_1m: pd.DataFrame, direction: int) -> dict | None:
 def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
     res = MarketAnalysis(symbol, frames)
     
-    df_4h = frames.get("4H")
     df_1h = frames.get("1H")
     df_15m = frames.get("15M")
     df_5m = frames.get("5M")
-    df_1m = frames.get("1M")
     
-    if any(df is None or df.empty for df in (df_4h, df_1h, df_15m, df_5m, df_1m)):
+    if any(df is None or df.empty for df in (df_1h, df_15m, df_5m)):
         res.reason = "missing data"
         return res
         
-    # Session Filter
     now = datetime.now(timezone.utc)
     if USE_SESSION_FILTER and not (SESSION_START_UTC <= now.hour < SESSION_END_UTC):
         res.reason = "outside session"
         return res
 
-    # 1. 1H Dominant Trend
     res.bias_1h = detect_dominant_trend(df_1h)
     if res.bias_1h == 0: 
         res.reason = "1H neutral/choppy"
         return res
         
-    # 2. Major S/R Zones (15M & 5M)
     zones_15m = detect_sr_zones(df_15m)
     zones_5m = detect_sr_zones(df_5m)
     all_sr_zones = zones_15m + zones_5m
     
-    # 3. Premium/Discount Range (1H)
     res.premium_discount = detect_premium_discount(df_1h)
     
-    # 4. 15M Sweep & S/R Rejection
     sweep_15m = detect_sweep_and_rejection(df_15m, all_sr_zones, res.bias_1h)
-    # 5. 5M Sweep & S/R Rejection
     sweep_5m = detect_sweep_and_rejection(df_5m, all_sr_zones, res.bias_1h)
     
     if not (sweep_15m or sweep_5m):
         res.reason = "no 15M/5M sweep at S/R"
         return res
         
-    # 6. 1M OB + FVG Entry
-    res.setup_1m = find_1m_ob_fvg_entry(df_1m, res.bias_1h)
-    if not res.setup_1m:
-        res.reason = "no 1M OB+FVG entry"
+    res.setup_5m = find_5m_ob_fvg_entry(df_5m, res.bias_1h)
+    if not res.setup_5m:
+        res.reason = "no 5M OB+FVG entry"
         return res
         
-    # 7. Final Checks & Signal Generation
-    price = float(df_1m["Close"].iloc[-1])
+    price = float(df_5m["Close"].iloc[-1])
     mid = res.premium_discount.get("mid", price)
     
-    # Ensure we are buying in discount or selling in premium
     if res.bias_1h == 1 and price > mid:
         res.reason = "long not in discount"
         return res
@@ -290,13 +265,13 @@ def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
         res.reason = "short not in premium"
         return res
 
-    sl_dist = res.setup_1m["atr"] * SL_ATR_BUFFER
+    sl_dist = res.setup_5m["atr"] * SL_ATR_BUFFER
     if res.bias_1h == 1:
-        sl = res.setup_1m["overlap_low"] - sl_dist
+        sl = res.setup_5m["overlap_low"] - sl_dist
         tp = price + abs(price - sl) * RR_TARGET
         side = "LONG"
     else:
-        sl = res.setup_1m["overlap_high"] + sl_dist
+        sl = res.setup_5m["overlap_high"] + sl_dist
         tp = price - abs(sl - price) * RR_TARGET
         side = "SHORT"
 
@@ -309,12 +284,12 @@ def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
         stop_loss=round(sl, 5), 
         take_profit=round(tp, 5), 
         rr_ratio=RR_TARGET,
-        reason="1H Trend + 15M/5M S/R Sweep + 1M OB/FVG",
-        bar_time=str(df_1m.index[-1]),
+        reason="1H Trend + 15M/5M S/R Sweep + 5M OB/FVG",
+        bar_time=str(df_5m.index[-1]),
         htf_bias="BULLISH" if res.bias_1h == 1 else "BEARISH", 
         location=loc, 
         sweep="SWEEP", 
-        setup="1M OB+FVG Overlap"
+        setup="5M OB+FVG Overlap"
     )
     res.reason = "VALID"
     return res
