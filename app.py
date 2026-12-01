@@ -141,14 +141,64 @@ def build_chart(frames: dict, symbol: str, selected_tf: str):
         if selected_tf == "1M":
             from strategy import detect_dominant_trend, find_1m_ob_fvg_entry
             df1h = frames.get("1H")
+# ============================================================
+# CHART BUILDER
+# ============================================================
+def build_chart(frames: dict, symbol: str, selected_tf: str):
+    df = frames.get(selected_tf)
+    if df is None or df.empty: 
+        return go.Figure()
+
+    df = df.tail(150)
+    x = pd.to_datetime(df.index)
+    
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.8, 0.2], vertical_spacing=0.03)
+    
+    fig.add_trace(go.Candlestick(
+        x=x, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
+        increasing=dict(line=dict(width=1.5, color="#26a69a"), fillcolor="#26a69a"), 
+        decreasing=dict(line=dict(width=1.5, color="#ef5350"), fillcolor="#ef5350"),
+        showlegend=False
+    ), row=1, col=1)
+    
+    colors = ["#26a69a" if c >= o else "#ef5350" for o, c in zip(df["Open"], df["Close"])]
+    fig.add_trace(go.Bar(x=x, y=df["Volume"], marker_color=colors, opacity=0.4, showlegend=False), row=2, col=1)
+
+    if CORE_OK:
+        from strategy import _find_pivots, detect_sr_zones, detect_dominant_trend, find_1m_ob_fvg_entry
+        
+        # --- BOS & LIQUIDITY ---
+        highs, lows = _find_pivots(df, 3)
+        for idx, price in highs[-5:]:
+            fig.add_hline(y=price, line=dict(color="#2962FF", width=1, dash="dash"), row=1, col=1)
+        for idx, price in lows[-5:]:
+            fig.add_hline(y=price, line=dict(color="#FF9800", width=1, dash="dash"), row=1, col=1)
+            
+        close = df["Close"]
+        prev_close = close.shift(1)
+        for idx, price in highs[-3:]:
+            if any((close.iloc[idx+1:] > price) & (prev_close.iloc[idx+1:] <= price)):
+                fig.add_hline(y=price, line=dict(color="#00C853", width=2), row=1, col=1)
+        for idx, price in lows[-3:]:
+            if any((close.iloc[idx+1:] < price) & (prev_close.iloc[idx+1:] >= price)):
+                fig.add_hline(y=price, line=dict(color="#F23645", width=2), row=1, col=1)
+
+        # --- S/R ZONES ---
+        if selected_tf in ["15M", "5M"]:
+            zones = detect_sr_zones(df)
+            for z in zones:
+                color = "rgba(242,54,69,0.15)" if z.kind == "resistance" else "rgba(8,153,129,0.15)"
+                border = "#F23645" if z.kind == "resistance" else "#089981"
+                fig.add_hrect(y0=z.low, y1=z.high, fillcolor=color, line=dict(color=border, width=1), row=1, col=1)
+
+        # --- 1M OB/FVG ---
+        if selected_tf == "1M":
+            df1h = frames.get("1H")
             bias = detect_dominant_trend(df1h) if df1h is not None else 0
             setup = find_1m_ob_fvg_entry(df, bias)
             if setup:
-                # OB
                 fig.add_hrect(y0=setup["ob_low"], y1=setup["ob_high"], fillcolor="rgba(8,153,129,0.25)", line=dict(color="#089981", width=1), row=1, col=1)
-                # FVG
                 fig.add_hrect(y0=setup["fvg_low"], y1=setup["fvg_high"], fillcolor="rgba(41,98,255,0.25)", line=dict(color="#2962FF", width=1), row=1, col=1)
-                # Overlap
                 fig.add_hrect(y0=setup["overlap_low"], y1=setup["overlap_high"], fillcolor="rgba(250,204,21,0.3)", line=dict(color="#facc15", width=2), row=1, col=1)
 
     fig.update_layout(
@@ -168,6 +218,20 @@ def render_chart():
     if not CORE_OK: 
         st.error("Data modules missing.")
         return
+    
+    # Add Timeframe Selector
+    tf_options = ["1M", "5M", "15M", "1H", "4H"]
+    selected_tf = st.radio("Select Timeframe", tf_options, horizontal=True, index=1) 
+    
+    frames = _cached_tf(st.session_state.symbol)
+    # Pass the selected_tf into the function
+    fig = build_chart(frames, st.session_state.symbol, selected_tf)
+    
+    st.plotly_chart(fig, use_container_width=True, config={
+        "scrollZoom": True, 
+        "displayModeBar": True,
+        "modeBarButtonsToRemove": ["lasso2d", "select2d"]
+    })
     
     # Add a Timeframe Selector specifically for the chart
     tf_options = ["1M", "5M", "15M", "1H", "4H"]
