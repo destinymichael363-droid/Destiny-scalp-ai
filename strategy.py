@@ -5,14 +5,13 @@ from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 
-# We only import what is definitely in config.py
+# Only import what we know is safe in config.py
 from config import (
-    SESSION_START_UTC, SESSION_END_UTC, USE_SESSION_FILTER
+    SESSION_START_UTC, SESSION_END_UTC, USE_SESSION_FILTER,
+    RR_TARGET, SL_ATR_BUFFER
 )
 
-# ALL HARDCODED HERE TO PREVENT IMPORT ERRORS
-RR_TARGET = 2.0
-SL_ATR_BUFFER = 0.5
+# Define the rest locally so we don't need to import them
 ATR_LENGTH = 14  
 SR_LENGTH = 8
 OB_LOOKBACK = 20
@@ -111,12 +110,11 @@ def detect_premium_discount(df: pd.DataFrame) -> dict:
 
 def detect_sweep_and_rejection(df: pd.DataFrame, sr_zones: list[Zone], direction: int) -> bool:
     if len(df) < 5 or not sr_zones: return False
-    atr = _last_atr(df)
-    if atr <= 0: return False
     highs, lows = _find_pivots(df, 3)
     last_close = float(df["Close"].iloc[-1])
     last_high = float(df["High"].iloc[-1])
     last_low = float(df["Low"].iloc[-1])
+    
     in_zone = any((last_low <= z.high and last_high >= z.low) for z in sr_zones)
     if not in_zone: return False
 
@@ -132,6 +130,7 @@ def find_5m_ob_fvg_entry(df_5m: pd.DataFrame, direction: int) -> dict | None:
     if len(df_5m) < OB_LOOKBACK + 10: return None
     atr_val = _last_atr(df_5m)
     if atr_val <= 0: return None
+    
     avg_vol = df_5m["Volume"].rolling(VOLUME_LENGTH).mean()
     highs, lows = _find_pivots(df_5m, 3)
     close, prev = float(df_5m["Close"].iloc[-1]), float(df_5m["Close"].iloc[-2])
@@ -139,11 +138,13 @@ def find_5m_ob_fvg_entry(df_5m: pd.DataFrame, direction: int) -> dict | None:
     bos_dir = 0
     if highs and close > highs[-1][1] and prev <= highs[-1][1]: bos_dir = 1
     elif lows and close < lows[-1][1] and prev >= lows[-1][1]: bos_dir = -1
+    
     if bos_dir == 0 or bos_dir != direction: return None
 
     o, h, l, c = float(df_5m["Open"].iloc[-1]), float(df_5m["High"].iloc[-1]), float(df_5m["Low"].iloc[-1]), float(df_5m["Close"].iloc[-1])
     candle_range = h - l
     if candle_range == 0: return None
+    
     body = abs(c - o)
     if body < atr_val * MIN_DISPLACEMENT_ATR: return None
     if bos_dir == 1 and (c - l) / candle_range < MIN_CLOSE_LOCATION: return None
@@ -242,12 +243,18 @@ def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
     loc = "DISCOUNT" if res.bias_1h == 1 else "PREMIUM"
     
     res.signal = StrategySignal(
-        symbol=symbol, direction=side, entry=round(price, 5), 
-        stop_loss=round(sl, 5), take_profit=round(tp, 5), rr_ratio=RR_TARGET,
+        symbol=symbol, 
+        direction=side, 
+        entry=round(price, 5), 
+        stop_loss=round(sl, 5), 
+        take_profit=round(tp, 5), 
+        rr_ratio=RR_TARGET,
         reason="1H Trend + 15M/5M S/R Sweep + 5M OB/FVG",
         bar_time=str(df_5m.index[-1]),
         htf_bias="BULLISH" if res.bias_1h == 1 else "BEARISH", 
-        location=loc, sweep="SWEEP", setup="5M OB+FVG Overlap"
+        location=loc, 
+        sweep="SWEEP", 
+        setup="5M OB+FVG Overlap"
     )
     res.reason = "VALID"
     return res
