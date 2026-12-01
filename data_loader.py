@@ -10,7 +10,6 @@ from config import OHLCV, TF_MINUTES, INTERVAL_MAP
 
 log = logging.getLogger("scalp_data")
 
-# ADDED "1M" HERE
 SUPPORTED_TIMEFRAMES = ("4H", "1H", "15M", "5M", "1M")
 
 BINANCE_INTERVAL_MAP = {"4H": "4h", "1H": "1h", "15M": "15m", "5M": "5m", "1M": "1m"}
@@ -19,7 +18,7 @@ YF_INTERVAL_MAP = {
     "1H": ("1h", "730d"),
     "15M": ("15m", "60d"),
     "5M": ("5m", "60d"),
-    "1M": ("1m", "7d"), # Yahoo only supports 7 days of 1m data
+    "1M": ("1m", "7d"),
 }
 
 def _empty() -> pd.DataFrame:
@@ -68,44 +67,9 @@ def _drop_forming_bar(df: pd.DataFrame, bar_minutes: int) -> pd.DataFrame:
         return df.iloc[:-1]
     return df
 
-def _fetch_twelvedata(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
-    # FIXED THE SYNTAX ERROR HERE
-    api_key = (os.getenv("TWELVE_DATA_API_KEY") or "").strip()
-    if not api_key:
-        raise ValueError("Twelve Data API key missing")
-        
-    interval = INTERVAL_MAP[timeframe]["interval"]
-    url = "https://api.twelvedata.com/time_series"
-    params = {
-        "symbol": symbol,
-        "interval": interval,
-        "outputsize": min(limit, 5000),
-        "apikey": api_key,
-        "format": "JSON"
-    }
-    
-    resp = requests.get(url, params=params, timeout=15)
-    data = resp.json()
-    if data.get("status") == "error" or "values" not in data:
-        raise RuntimeError(f"TwelveData error: {data.get('message', 'Unknown')}")
-        
-    rows = []
-    for v in data["values"]:
-        rows.append({
-            "Datetime": v["datetime"],
-            "Open": float(v["open"]),
-            "High": float(v["high"]),
-            "Low": float(v["low"]),
-            "Close": float(v["close"]),
-            "Volume": float(v.get("volume", 0))
-        })
-    df = pd.DataFrame(rows).set_index("Datetime")
-    return _clean_ohlcv(df)
-
 def _fetch_binance_btc(timeframe: str, limit: int) -> pd.DataFrame:
     interval = BINANCE_INTERVAL_MAP[timeframe]
     url = "https://data-api.binance.vision/api/v3/klines"
-    # Binance max limit is 1000
     resp = requests.get(url, params={"symbol": "BTCUSDT", "interval": interval, "limit": min(limit, 1000)}, timeout=15)
     raw = resp.json()
     rows = [{
@@ -125,25 +89,18 @@ def _fetch_yfinance(ticker: str, timeframe: str, limit: int) -> pd.DataFrame:
 def fetch_ohlcv(symbol, timeframe, *, closed_only=True, tail=None):
     timeframe = str(timeframe).upper()
     limit = 2000
-    
     df = None
-    # 1. Try Twelve Data (True Feed)
+    
+    # --- OPTION 4: SKIP TWELVE DATA, GO STRAIGHT TO FREE SOURCES ---
     try:
-        df = _fetch_twelvedata(symbol, timeframe, limit)
+        if "BTC" in symbol or "ETH" in symbol:
+            df = _fetch_binance_btc(timeframe, limit)
+        else:
+            ticker = "GC=F" if "XAU" in symbol else symbol
+            df = _fetch_yfinance(ticker, timeframe, limit)
     except Exception as e:
-        log.warning(f"TwelveData failed for {symbol} {timeframe}: {e}. Using fallback.")
-        
-    # 2. Fallbacks
-    if df is None or df.empty:
-        try:
-            if "BTC" in symbol:
-                df = _fetch_binance_btc(timeframe, limit)
-            else:
-                ticker = "GC=F" if "XAU" in symbol else symbol
-                df = _fetch_yfinance(ticker, timeframe, limit)
-        except Exception as e:
-            log.error(f"Fallback failed: {e}")
-            return _empty()
+        log.error(f"Free source failed for {symbol} {timeframe}: {e}")
+        return _empty()
 
     if closed_only:
         df = _drop_forming_bar(df, TF_MINUTES.get(timeframe, 0))
@@ -153,5 +110,4 @@ def fetch_ohlcv(symbol, timeframe, *, closed_only=True, tail=None):
     return df
 
 def fetch_all_timeframes(symbol, *, closed_only=True):
-    # This now includes "1M" automatically because we updated SUPPORTED_TIMEFRAMES
     return {tf: fetch_ohlcv(symbol, tf, closed_only=closed_only) for tf in SUPPORTED_TIMEFRAMES}
