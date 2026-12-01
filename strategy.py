@@ -6,12 +6,26 @@ import numpy as np
 import pandas as pd
 
 from config import (
-    AREA_4H_ATR_BUFFER, ATR_LENGTH, DISPLACEMENT_ATR_MULT, FVG_SIZE_ATR_MULT,
-    OB_RANGE_ATR_MULT, PIVOT_1H_LENGTH, PIVOT_4H_LENGTH, RR_TARGET,
-    SESSION_END_UTC, SESSION_START_UTC, SL_ATR_BUFFER, SWEEP_LOOKBACK_1H_BARS,
-    SWEEP_MIN_PENETRATION_ATR, SWEEP_PIVOT_STRENGTH, SWEEP_ZONE_ATR_BUFFER,
-    USE_RETEST_ENTRY, USE_SESSION_FILTER, USE_ZONE_INVALIDATION,
+    ATR_LENGTH, SESSION_START_UTC, SESSION_END_UTC, USE_SESSION_FILTER,
+    RR_TARGET, SL_ATR_BUFFER
 )
+
+# ---------------------------------------------------------
+# STRATEGY SETTINGS (Pine Script Translations)
+# ---------------------------------------------------------
+SR_LENGTH = 8
+SR_STRENGTH = 3
+OB_LOOKBACK = 20
+MIN_OB_ATR = 0.35
+DISPLACEMENT_SEARCH = 8
+MIN_DISPLACEMENT_ATR = 0.80
+MIN_CLOSE_LOCATION = 0.65
+FVG_SEARCH_BARS = 24
+MIN_FVG_ATR = 0.20
+USE_VOLUME_FILTER = True
+VOLUME_LENGTH = 20
+MIN_FVG_VOLUME_RATIO = 1.5
+PIVOT_TREND_LENGTH = 24
 
 @dataclass
 class Zone:
@@ -45,7 +59,7 @@ class MarketAnalysis:
     premium_discount: dict = field(default_factory=dict)
     area_4h: list[Zone] = field(default_factory=list)
     valid_sweeps: list[dict] = field(default_factory=list)
-    setup_5m: dict | None = None
+    setup_1m: dict | None = None
     signal: StrategySignal | None = None
     reason: str = ""
 
@@ -69,165 +83,238 @@ def _find_pivots(df: pd.DataFrame, strength: int) -> tuple[list, list]:
         if l[i] == lw.min() and (lw == l[i]).sum() == 1: lows.append((i, float(l[i])))
     return highs, lows
 
-def detect_4h_area(df: pd.DataFrame) -> list[Zone]:
-    if len(df) < 2 * PIVOT_4H_LENGTH + 1: return []
+# =====================================================================
+# 1. MAJOR S/R & DOMINANT TREND (1H & 15M)
+# =====================================================================
+def detect_sr_zones(df: pd.DataFrame, length=SR_LENGTH) -> list[Zone]:
+    if len(df) < 2 * length + 1: return []
     atr = _last_atr(df)
     if atr <= 0: return []
-    pad = atr * AREA_4H_ATR_BUFFER
-    highs, lows = _find_pivots(df, PIVOT_4H_LENGTH)
+    
+    highs, lows = _find_pivots(df, length)
     zones = []
-    if highs: zones.append(Zone(highs[-1][1]-pad, highs[-1][1]+pad, "4h_high", 0))
-    if lows: zones.append(Zone(lows[-1][1]-pad, lows[-1][1]+pad, "4h_low", 0))
+    
+    # Resistance (Top = pivot, Bottom = pivot - ATR)
+    if highs:
+        p_high = highs[-1][1]
+        zones.append(Zone(p_high - atr, p_high, "resistance", -1))
+    # Support (Bottom = pivot, Top = pivot + ATR)
+    if lows:
+        p_low = lows[-1][1]
+        zones.append(Zone(p_low, p_low + atr, "support", 1))
+        
     return zones
 
-def detect_1h_bias(df: pd.DataFrame) -> int:
-    highs, lows = _find_pivots(df, PIVOT_1H_LENGTH)
+def detect_dominant_trend(df: pd.DataFrame) -> int:
+    highs, lows = _find_pivots(df, PIVOT_TREND_LENGTH)
     if len(highs) < 2 or len(lows) < 2: return 0
     if highs[-1][1] > highs[-2][1] and lows[-1][1] > lows[-2][1]: return 1
     if highs[-1][1] < highs[-2][1] and lows[-1][1] < lows[-2][1]: return -1
     return 0
 
 def detect_premium_discount(df: pd.DataFrame) -> dict:
-    highs, lows = _find_pivots(df, PIVOT_1H_LENGTH)
+    highs, lows = _find_pivots(df, 5)
     if not highs or not lows: return {}
     h, l = highs[-1][1], lows[-1][1]
     if h <= l: return {}
     return {"low": l, "mid": (h+l)/2.0, "high": h}
 
-def detect_valid_sweeps(df_15m: pd.DataFrame, area_4h: list[Zone], pd_range: dict) -> list[dict]:
-    if df_15m.empty: return []
-    atr = _last_atr(df_15m)
-    if atr <= 0: return []
-    highs, lows = _find_pivots(df_15m, SWEEP_PIVOT_STRENGTH)
+# =====================================================================
+# 2. LIQUIDITY SWEEP & S/R REJECTION (15M / 5M)
+# =====================================================================
+def detect_sweep_and_rejection(df: pd.DataFrame, sr_zones: list[Zone], direction: int, is_1m=False) -> bool:
+    if len(df) < 5 or not sr_zones: return False
+    atr = _last_atr(df)
+    if atr <= 0: return False
     
-    bounds = [z.low for z in area_4h] + [z.high for z in area_4h] + [z.midpoint for z in area_4h]
-    if pd_range: bounds += [pd_range.get("low"), pd_range.get("high"), pd_range.get("mid")]
-    if not bounds: return []
+    highs, lows = _find_pivots(df, 3)
+    last_close = float(df["Close"].iloc[-1])
+    last_high = float(df["High"].iloc[-1])
+    last_low = float(df["Low"].iloc[-1])
     
-    buf = atr * SWEEP_ZONE_ATR_BUFFER
-    cutoff = df_15m.index[-1] - pd.Timedelta(hours=12)
-    sweeps = []
-    
-    for p_idx, p_px in highs[-10:]:
-        if df_15m.index[p_idx] < cutoff: continue
-        for j in range(p_idx + SWEEP_PIVOT_STRENGTH + 1, len(df_15m)):
-            if df_15m.index[j] < cutoff: continue
-            hi, lo, c = float(df_15m["High"].iloc[j]), float(df_15m["Low"].iloc[j]), float(df_15m["Close"].iloc[j])
-            if (hi - p_px) >= atr * SWEEP_MIN_PENETRATION_ATR and c < p_px:
-                if any(lo <= b + buf and hi >= b - buf for b in bounds if b is not None):
-                    sweeps.append({"bar_ts": df_15m.index[j], "level": p_px, "direction": -1, "kind": "BSL"})
-                    break
-                    
-    for p_idx, p_px in lows[-10:]:
-        if df_15m.index[p_idx] < cutoff: continue
-        for j in range(p_idx + SWEEP_PIVOT_STRENGTH + 1, len(df_15m)):
-            if df_15m.index[j] < cutoff: continue
-            hi, lo, c = float(df_15m["High"].iloc[j]), float(df_15m["Low"].iloc[j]), float(df_15m["Close"].iloc[j])
-            if (p_px - lo) >= atr * SWEEP_MIN_PENETRATION_ATR and c > p_px:
-                if any(lo <= b + buf and hi >= b - buf for b in bounds if b is not None):
-                    sweeps.append({"bar_ts": df_15m.index[j], "level": p_px, "direction": 1, "kind": "SSL"})
-                    break
-    return sorted(sweeps, key=lambda x: x["bar_ts"], reverse=True)
+    # Check if current price is inside or near the S/R zone
+    in_zone = False
+    for z in sr_zones:
+        if (last_low <= z.high and last_high >= z.low):
+            in_zone = True
+            break
+            
+    if not in_zone: return False
 
-def find_active_5m_setup(df_5m: pd.DataFrame, direction: int | None = None) -> dict | None:
-    if len(df_5m) < 15: return None
-    atr = _last_atr(df_5m)
-    if atr <= 0: return None
+    # Sweep logic: Wick pushes past the pivot, but closes back inside
+    if direction == 1:
+        for p_idx, p_px in lows[-5:]: # Check recent lows
+            # Swept below the low, but rejected (closed above)
+            if last_low < p_px and last_close > p_px:
+                return True
+    elif direction == -1:
+        for p_idx, p_px in highs[-5:]: # Check recent highs
+            # Swept above the high, but rejected (closed below)
+            if last_high > p_px and last_close < p_px:
+                return True
+                
+    return False
+
+# =====================================================================
+# 3. 1M OB + FVG OVERLAP ENTRY (Pine Script Translation)
+# =====================================================================
+def find_1m_ob_fvg_entry(df_1m: pd.DataFrame, direction: int) -> dict | None:
+    if len(df_1m) < OB_LOOKBACK + 10: return None
+    atr_val = _last_atr(df_1m)
+    if atr_val <= 0: return None
     
-    highs, lows = _find_pivots(df_5m, 3)
-    close, prev = float(df_5m["Close"].iloc[-1]), float(df_5m["Close"].iloc[-2])
-    o, h, l = float(df_5m["Open"].iloc[-1]), float(df_5m["High"].iloc[-1]), float(df_5m["Low"].iloc[-1])
+    avg_vol = df_1m["Volume"].rolling(VOLUME_LENGTH).mean()
     
-    bos_dir, bos_level = 0, 0.0
-    if highs and close > highs[-1][1] and prev <= highs[-1][1]:
-        bos_dir, bos_level = 1, highs[-1][1]
-    elif lows and close < lows[-1][1] and prev >= lows[-1][1]:
-        bos_dir, bos_level = -1, lows[-1][1]
-        
-    if bos_dir == 0 or (direction is not None and bos_dir != direction): return None
+    # 1. BOS Detection (using swing highs/lows)
+    highs, lows = _find_pivots(df_1m, 3)
+    close, prev = float(df_1m["Close"].iloc[-1]), float(df_1m["Close"].iloc[-2])
     
-    body = abs(close - o)
-    if body < atr * DISPLACEMENT_ATR_MULT: return None
-    if bos_dir == 1 and close <= o: return None
-    if bos_dir == -1 and close >= o: return None
+    bos_dir = 0
+    if highs and close > highs[-1][1] and prev <= highs[-1][1]: bos_dir = 1
+    elif lows and close < lows[-1][1] and prev >= lows[-1][1]: bos_dir = -1
     
-    fvg = None
-    c3_high, c3_low = float(df_5m["High"].iloc[-3]), float(df_5m["Low"].iloc[-3])
-    if bos_dir == 1 and l > c3_high and (l - c3_high) >= atr * FVG_SIZE_ATR_MULT: fvg = (c3_high, l)
-    if bos_dir == -1 and c3_low > h and (c3_low - h) >= atr * FVG_SIZE_ATR_MULT: fvg = (h, c3_low)
-    if not fvg: return None
+    if bos_dir == 0 or bos_dir != direction: return None
+
+    # 2. Displacement (Strong candle body > ATR)
+    o, h, l, c = float(df_1m["Open"].iloc[-1]), float(df_1m["High"].iloc[-1]), float(df_1m["Low"].iloc[-1]), float(df_1m["Close"].iloc[-1])
+    candle_range = h - l
+    if candle_range == 0: return None
     
+    body = abs(c - o)
+    if body < atr_val * MIN_DISPLACEMENT_ATR: return None
+    if bos_dir == 1 and (c - l) / candle_range < MIN_CLOSE_LOCATION: return None
+    if bos_dir == -1 and (h - c) / candle_range < MIN_CLOSE_LOCATION: return None
+
+    # 3. Find OB (Opposite candle before the displacement)
     ob = None
-    for i in range(len(df_5m)-2, max(len(df_5m)-9, -1), -1):
-        co, cc, ch, cl = float(df_5m["Open"].iloc[i]), float(df_5m["Close"].iloc[i]), float(df_5m["High"].iloc[i]), float(df_5m["Low"].iloc[i])
-        if (ch - cl) >= atr * OB_RANGE_ATR_MULT:
-            if bos_dir == 1 and cc < co: ob = (cl, ch, i); break
-            if bos_dir == -1 and cc > co: ob = (cl, ch, i); break
+    for i in range(len(df_1m)-2, max(len(df_1m)-OB_LOOKBACK, -1), -1):
+        co, cc, ch, cl = float(df_1m["Open"].iloc[i]), float(df_1m["Close"].iloc[i]), float(df_1m["High"].iloc[i]), float(df_1m["Low"].iloc[i])
+        if (ch - cl) >= atr_val * MIN_OB_ATR:
+            if bos_dir == 1 and cc < co: ob = (cl, ch); break
+            if bos_dir == -1 and cc > co: ob = (cl, ch); break
     if not ob: return None
-    
+
+    # 4. Find overlapping FVG
+    fvg = None
+    # Bullish FVG: low of candle i > high of candle i-2
+    c3_high, c3_low = float(df_1m["High"].iloc[-3]), float(df_1m["Low"].iloc[-3])
+    if bos_dir == 1 and l > c3_high and (l - c3_high) >= atr_val * MIN_FVG_ATR:
+        fvg = (c3_high, l)
+    # Bearish FVG: high of candle i < low of candle i-2
+    if bos_dir == -1 and c3_low > h and (c3_low - h) >= atr_val * MIN_FVG_ATR:
+        fvg = (h, c3_low)
+        
+    if not fvg: return None
+
+    # 5. Overlap Check
+    overlap_low = max(ob[0], fvg[0])
+    overlap_high = min(ob[1], fvg[1])
+    if overlap_low >= overlap_high: return None # No overlap
+
+    # 6. Volume Filter
+    if USE_VOLUME_FILTER:
+        current_vol = float(df_1m["Volume"].iloc[-1])
+        avg = float(avg_vol.iloc[-1]) if not avg_vol.empty else 0
+        if avg > 0 and current_vol < (avg * MIN_FVG_VOLUME_RATIO):
+            return None
+
     return {
-        "direction": bos_dir, "ob_low": ob[0], "ob_high": ob[1],
-        "fvg_low": fvg[0], "fvg_high": fvg[1], "bos_level": bos_level,
-        "created_time": df_5m.index[-1], "atr": atr
+        "direction": bos_dir, 
+        "ob_low": ob[0], "ob_high": ob[1],
+        "fvg_low": fvg[0], "fvg_high": fvg[1], 
+        "overlap_low": overlap_low, "overlap_high": overlap_high,
+        "bos_level": highs[-1][1] if bos_dir == 1 else lows[-1][1],
+        "created_time": df_1m.index[-1], "atr": atr_val
     }
 
+# =====================================================================
+# 4. MAIN ANALYSIS ENGINE
+# =====================================================================
 def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
     res = MarketAnalysis(symbol, frames)
-    df_4h, df_1h, df_15m, df_5m = frames.get("4H"), frames.get("1H"), frames.get("15M"), frames.get("5M")
     
-    if any(df is None or df.empty for df in (df_4h, df_1h, df_15m, df_5m)):
+    df_4h = frames.get("4H")
+    df_1h = frames.get("1H")
+    df_15m = frames.get("15M")
+    df_5m = frames.get("5M")
+    df_1m = frames.get("1M")
+    
+    if any(df is None or df.empty for df in (df_4h, df_1h, df_15m, df_5m, df_1m)):
         res.reason = "missing data"
         return res
         
-    res.area_4h = detect_4h_area(df_4h)
-    if not res.area_4h: res.reason = "no 4H AOI"; return res
-    
-    res.bias_1h = detect_1h_bias(df_1h)
-    if res.bias_1h == 0: res.reason = "1H neutral"; return res
-    
-    res.premium_discount = detect_premium_discount(df_1h)
-    if not res.premium_discount: res.reason = "no PD range"; return res
-    
+    # Session Filter
     now = datetime.now(timezone.utc)
     if USE_SESSION_FILTER and not (SESSION_START_UTC <= now.hour < SESSION_END_UTC):
         res.reason = "outside session"
         return res
-        
-    res.valid_sweeps = detect_valid_sweeps(df_15m, res.area_4h, res.premium_discount)
-    sweep = next((s for s in res.valid_sweeps if s["direction"] == res.bias_1h), None)
-    if not sweep: res.reason = "no 15M sweep"; return res
-    
-    res.setup_5m = find_active_5m_setup(df_5m, direction=res.bias_1h)
-    if not res.setup_5m: res.reason = "no 5M setup"; return res
-    
-    if res.setup_5m["created_time"] <= sweep["bar_ts"]:
-        res.reason = "5M setup before sweep"
+
+    # 1. 1H Dominant Trend
+    res.bias_1h = detect_dominant_trend(df_1h)
+    if res.bias_1h == 0: 
+        res.reason = "1H neutral/choppy"
         return res
         
-    price = float(df_5m["Close"].iloc[-1])
-    mid = res.premium_discount["mid"]
+    # 2. Major S/R Zones (15M & 5M)
+    zones_15m = detect_sr_zones(df_15m)
+    zones_5m = detect_sr_zones(df_5m)
+    all_sr_zones = zones_15m + zones_5m
+    
+    # 3. Premium/Discount Range (1H)
+    res.premium_discount = detect_premium_discount(df_1h)
+    
+    # 4. 15M Sweep & S/R Rejection
+    sweep_15m = detect_sweep_and_rejection(df_15m, all_sr_zones, res.bias_1h)
+    # 5. 5M Sweep & S/R Rejection
+    sweep_5m = detect_sweep_and_rejection(df_5m, all_sr_zones, res.bias_1h)
+    
+    if not (sweep_15m or sweep_5m):
+        res.reason = "no 15M/5M sweep at S/R"
+        return res
+        
+    # 6. 1M OB + FVG Entry
+    res.setup_1m = find_1m_ob_fvg_entry(df_1m, res.bias_1h)
+    if not res.setup_1m:
+        res.reason = "no 1M OB+FVG entry"
+        return res
+        
+    # 7. Final Checks & Signal Generation
+    price = float(df_1m["Close"].iloc[-1])
+    mid = res.premium_discount.get("mid", price)
+    
+    # Ensure we are buying in discount or selling in premium
     if res.bias_1h == 1 and price > mid:
         res.reason = "long not in discount"
         return res
     if res.bias_1h == -1 and price < mid:
         res.reason = "short not in premium"
         return res
-        
-    sl_dist = res.setup_5m["atr"] * SL_ATR_BUFFER
+
+    sl_dist = res.setup_1m["atr"] * SL_ATR_BUFFER
     if res.bias_1h == 1:
-        sl = res.setup_5m["ob_low"] - sl_dist
+        sl = res.setup_1m["overlap_low"] - sl_dist
         tp = price + abs(price - sl) * RR_TARGET
         side = "LONG"
     else:
-        sl = res.setup_5m["ob_high"] + sl_dist
+        sl = res.setup_1m["overlap_high"] + sl_dist
         tp = price - abs(sl - price) * RR_TARGET
         side = "SHORT"
-        
+
     loc = "DISCOUNT" if res.bias_1h == 1 else "PREMIUM"
+    
     res.signal = StrategySignal(
-        symbol, side, round(price, 5), round(sl, 5), round(tp, 5), RR_TARGET,
-        "4H AOI + 1H Bias + 15M Sweep + 5M Setup", str(df_5m.index[-1]),
-        "BULLISH" if res.bias_1h == 1 else "BEARISH", loc, sweep["kind"], "5M BOS+FVG"
+        symbol=symbol, 
+        direction=side, 
+        entry=round(price, 5), 
+        stop_loss=round(sl, 5), 
+        take_profit=round(tp, 5), 
+        rr_ratio=RR_TARGET,
+        reason="1H Trend + 15M/5M S/R Sweep + 1M OB/FVG",
+        bar_time=str(df_1m.index[-1]),
+        htf_bias="BULLISH" if res.bias_1h == 1 else "BEARISH", 
+        location=loc, 
+        sweep="SWEEP", 
+        setup="1M OB+FVG Overlap"
     )
     res.reason = "VALID"
     return res
