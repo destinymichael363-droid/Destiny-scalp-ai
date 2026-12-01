@@ -32,9 +32,7 @@ INTERVAL_MAP = {
     "4H": {"interval": "4h"},
     "1H": {"interval": "1h"},
     "15M": {"interval": "15min"},
-    "5M": {"interval": "5min"},
-    "1M": {"interval": "1min"} 
-
+    "5M": {"interval": "5min"} 
 PIVOT_4H_LENGTH = 5
 AREA_4H_ATR_BUFFER = 0.30
 PIVOT_1H_LENGTH = 5
