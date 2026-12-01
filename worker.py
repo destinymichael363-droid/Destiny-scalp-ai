@@ -148,7 +148,7 @@ def scan_once() -> dict:
                 warnings.append(f"{name}: missing {', '.join(missing)}")
                 continue
                 
-            price_bars[symbol] = frames["5M"] # Keep 5M for monitor
+            price_bars[symbol] = frames["5M"] 
             analysis = analyze_market(symbol, frames)
             scanned.append(f"{symbol} @ {frames['5M'].index[-1]} | {analysis.reason}")
             
@@ -175,8 +175,6 @@ def scan_once() -> dict:
     state["warnings"] = warnings
     state["signals"] = signals[-MAX_SIGNALS:]
     save_state(state)
-    
-    # THIS IS THE LINE THAT WAS CAUSING THE ERROR - IT NOW HAS 4 SPACES
     return state
 
 def run_forever() -> None:
