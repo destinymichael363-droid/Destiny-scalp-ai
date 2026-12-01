@@ -18,20 +18,22 @@ TF_4H = "4H"
 TF_1H = "1H"
 TF_15M = "15M"
 TF_5M = "5M"
-
-INTERVAL_MAP = {
-    "4H": {"interval": "4h", "period": "730d"},
-    "1H": {"interval": "1h", "period": "730d"},
-    "15M": {"interval": "15m", "period": "60d"},
-    "5M": {"interval": "5m", "period": "60d"},
-}
+TF_1M = "1M"
 
 TF_MINUTES = {
     "4H": 240,
     "1H": 60,
     "15M": 15,
     "5M": 5,
+    "1M": 1   
 }
+
+INTERVAL_MAP = {
+    "4H": {"interval": "4h"},
+    "1H": {"interval": "1h"},
+    "15M": {"interval": "15min"},
+    "5M": {"interval": "5min"},
+    "1M": {"interval": "1min"} 
 
 PIVOT_4H_LENGTH = 5
 AREA_4H_ATR_BUFFER = 0.30
