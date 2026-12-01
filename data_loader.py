@@ -9,14 +9,17 @@ import yfinance as yf
 from config import OHLCV, TF_MINUTES, INTERVAL_MAP
 
 log = logging.getLogger("scalp_data")
-SUPPORTED_TIMEFRAMES = ("4H", "1H", "15M", "5M")
 
-BINANCE_INTERVAL_MAP = {"4H": "4h", "1H": "1h", "15M": "15m", "5M": "5m"}
+# ADDED "1M" HERE
+SUPPORTED_TIMEFRAMES = ("4H", "1H", "15M", "5M", "1M")
+
+BINANCE_INTERVAL_MAP = {"4H": "4h", "1H": "1h", "15M": "15m", "5M": "5m", "1M": "1m"}
 YF_INTERVAL_MAP = {
     "4H": ("1h", "730d"),
     "1H": ("1h", "730d"),
     "15M": ("15m", "60d"),
     "5M": ("5m", "60d"),
+    "1M": ("1m", "7d"), # Yahoo only supports 7 days of 1m data
 }
 
 def _empty() -> pd.DataFrame:
@@ -66,10 +69,10 @@ def _drop_forming_bar(df: pd.DataFrame, bar_minutes: int) -> pd.DataFrame:
     return df
 
 def _fetch_twelvedata(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
-    api_key = (os.getenv("TWELVE_DATA_API_KEY_ENV"") or "").strip()
+    # FIXED THE SYNTAX ERROR HERE
+    api_key = (os.getenv("TWELVE_DATA_API_KEY") or "").strip()
     if not api_key:
         raise ValueError("Twelve Data API key missing")
-
         
     interval = INTERVAL_MAP[timeframe]["interval"]
     url = "https://api.twelvedata.com/time_series"
@@ -102,6 +105,7 @@ def _fetch_twelvedata(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
 def _fetch_binance_btc(timeframe: str, limit: int) -> pd.DataFrame:
     interval = BINANCE_INTERVAL_MAP[timeframe]
     url = "https://data-api.binance.vision/api/v3/klines"
+    # Binance max limit is 1000
     resp = requests.get(url, params={"symbol": "BTCUSDT", "interval": interval, "limit": min(limit, 1000)}, timeout=15)
     raw = resp.json()
     rows = [{
@@ -149,4 +153,5 @@ def fetch_ohlcv(symbol, timeframe, *, closed_only=True, tail=None):
     return df
 
 def fetch_all_timeframes(symbol, *, closed_only=True):
+    # This now includes "1M" automatically because we updated SUPPORTED_TIMEFRAMES
     return {tf: fetch_ohlcv(symbol, tf, closed_only=closed_only) for tf in SUPPORTED_TIMEFRAMES}
