@@ -176,7 +176,42 @@ def scan_once() -> dict:
             warnings.append(f"{name}: {e}")
 
     monitor(traders, price_bars)
-    
+    # --- ADD THIS BLOCK TO MONITOR AND CLOSE TRADES ---
+for user in traders:
+    try:
+        with account_lock(user):
+            acct = load_account(user)
+            if acct.positions:
+                # Check current prices against TP/SL
+                for pos in acct.positions[:]: 
+                    current_price = float(price_bars[pos.symbol]["Close"].iloc[-1])
+                    
+                    # If LONG and hits TP or SL
+                    if pos.side == "LONG":
+                        if current_price >= pos.take_profit:
+                            acct.balance += pos.risk_usd * RR_TARGET
+                            acct.positions.remove(pos)
+                            send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"✅ CLOSED {pos.symbol} LONG - TP HIT!")
+                        elif current_price <= pos.stop_loss:
+                            acct.balance -= pos.risk_usd
+                            acct.positions.remove(pos)
+                            send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"❌ CLOSED {pos.symbol} LONG - SL HIT!")
+                            
+                    # If SHORT and hits TP or SL
+                    elif pos.side == "SHORT":
+                        if current_price <= pos.take_profit:
+                            acct.balance += pos.risk_usd * RR_TARGET
+                            acct.positions.remove(pos)
+                            send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"✅ CLOSED {pos.symbol} SHORT - TP HIT!")
+                        elif current_price >= pos.stop_loss:
+                            acct.balance -= pos.risk_usd
+                            acct.positions.remove(pos)
+                            send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"❌ CLOSED {pos.symbol} SHORT - SL HIT!")
+                
+                save_account(user, acct)
+    except Exception as e:
+        log.error(f"Monitoring failed for {user}: {e}")
+# --------------------------------------------------
     state["scanned"] = scanned
     state["warnings"] = warnings
     state["signals"] = signals[-MAX_SIGNALS:]
