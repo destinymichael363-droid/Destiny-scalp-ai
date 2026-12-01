@@ -5,7 +5,7 @@ STRATEGY_VERSION = "2.1"
 
 # Data Provider
 DATA_SOURCE_NAME = "Twelve Data / Yahoo"
-TWELVE_DATA_API_KEY_ENV = "TWELVE_DATA_API_KEY"
+TWELVE_DATA_API_KEY = "TWELVE_DATA_API_KEY"
 
 WATCHLIST: list[tuple[str, str]] = [
     ("Gold", "XAU/USD"),
