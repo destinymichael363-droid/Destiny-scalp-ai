@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -11,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import pandas as pd
 
-from broker import account_lock, can_open_new_position, load_account, save_account
+from broker import account_lock, can_open_new_position, load_account, save_account, close_position
 from config import DEFAULT_RISK_PCT, MAX_SIGNALS, POLL_INTERVAL_SEC, SUPABASE_STATE_TABLE, WATCHLIST
 from data_loader import fetch_all_timeframes
 from strategy import analyze_market
@@ -25,19 +24,13 @@ def _utc_now_str() -> str:
 def _supabase_save_state(state: dict) -> None:
     url = os.getenv("SUPABASE_URL", "").strip()
     key = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
-    if not url or not key:
-        return
+    if not url or not key: return
     try:
         req = urllib.request.Request(
             f"{url}/rest/v1/{SUPABASE_STATE_TABLE}?on_conflict=id",
             data=json.dumps([{"id": "default", "payload": state}], default=str).encode(),
-            headers={
-                "apikey": key,
-                "Authorization": f"Bearer {key}",
-                "Content-Type": "application/json",
-                "Prefer": "resolution=merge-duplicates",
-            },
-            method="POST",
+            headers={"apikey": key, "Authorization": f"Bearer {key}", "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates"},
+            method="POST"
         )
         urllib.request.urlopen(req, timeout=8)
     except Exception as e:
@@ -45,10 +38,8 @@ def _supabase_save_state(state: dict) -> None:
 
 def load_state() -> dict:
     if STATE_PATH.exists():
-        try:
-            return json.loads(STATE_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        try: return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        except: pass
     return {"status": "idle", "cycle_count": 0, "signals": [], "warnings": [], "scanned": []}
 
 def save_state(state: dict) -> None:
@@ -62,13 +53,11 @@ def discover_traders() -> list[str]:
     if env_users:
         users.update(u.strip() for u in env_users.split(",") if u.strip())
     single = os.getenv("AUTO_EXEC_USER", "").strip()
-    if single:
-        users.add(single)
+    if single: users.add(single)
     return sorted(list(users))
 
 def send_telegram_alert(token, chat_id, message):
-    if not token or not chat_id:
-        return
+    if not token or not chat_id: return
     try:
         url = f"https://api.telegram.org/bot{token}/sendMessage"
         requests.post(url, json={"chat_id": chat_id, "text": message}, timeout=5)
@@ -76,12 +65,9 @@ def send_telegram_alert(token, chat_id, message):
         pass
 
 def auto_execute(signal, traders: list[str], state: dict) -> str:
-    if not traders:
-        return "no_trader"
-    
+    if not traders: return "no_trader"
     executed = []
 
-    # Send Telegram alert
     send_telegram_alert(
         os.getenv("TELEGRAM_TOKEN"),
         os.getenv("TELEGRAM_CHAT_ID"),
@@ -94,17 +80,12 @@ def auto_execute(signal, traders: list[str], state: dict) -> str:
                 acct = load_account(user)
                 risk_usd = acct.balance * (DEFAULT_RISK_PCT / 100.0)
                 allowed, why = can_open_new_position(acct, signal.symbol, signal.direction, risk_usd)
-                if not allowed:
-                    continue
+                if not allowed: continue
                 
                 ok, msg = acct.open_position(
-                    symbol=signal.symbol, 
-                    side=signal.direction,
-                    entry_price=signal.entry, 
-                    stop_loss=signal.stop_loss, 
-                    take_profit=signal.take_profit,
-                    risk_pct=DEFAULT_RISK_PCT, 
-                    reason=signal.reason
+                    symbol=signal.symbol, side=signal.direction,
+                    entry_price=signal.entry, stop_loss=signal.stop_loss, take_profit=signal.take_profit,
+                    risk_pct=DEFAULT_RISK_PCT, reason=signal.reason
                 )
                 if ok:
                     save_account(user, acct)
@@ -120,11 +101,28 @@ def monitor(traders: list[str], price_bars: dict[str, pd.DataFrame]) -> None:
             with account_lock(user):
                 acct = load_account(user)
                 if acct.positions:
-                    msgs = acct.evaluate_tp_sl(price_bars, close_based=True)
-                    if msgs:
-                        save_account(user, acct)
-                        for m in msgs:
-                            log.info("[%s] %s", user, m)
+                    for pos in acct.positions[:]:
+                        df = price_bars.get(pos.symbol)
+                        if df is None or df.empty: continue
+                        current_price = float(df["Close"].iloc[-1])
+                        
+                        # Check LONGs
+                        if pos.side == "LONG":
+                            if current_price >= pos.take_profit:
+                                close_position(user, pos.id, current_price, "TP")
+                                send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"✅ CLOSED {pos.symbol} LONG - TP HIT!")
+                            elif current_price <= pos.stop_loss:
+                                close_position(user, pos.id, current_price, "SL")
+                                send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"❌ CLOSED {pos.symbol} LONG - SL HIT!")
+                                
+                        # Check SHORTs
+                        elif pos.side == "SHORT":
+                            if current_price <= pos.take_profit:
+                                close_position(user, pos.id, current_price, "TP")
+                                send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"✅ CLOSED {pos.symbol} SHORT - TP HIT!")
+                            elif current_price >= pos.stop_loss:
+                                close_position(user, pos.id, current_price, "SL")
+                                send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"❌ CLOSED {pos.symbol} SHORT - SL HIT!")
         except Exception:
             log.exception("Monitor failed for %s", user)
 
@@ -150,25 +148,21 @@ def scan_once() -> dict:
                 warnings.append(f"{name}: missing {', '.join(missing)}")
                 continue
                 
-            price_bars[symbol] = frames["5M"]
+            price_bars[symbol] = frames["5M"] # Keep 5M for monitor
             analysis = analyze_market(symbol, frames)
             scanned.append(f"{symbol} @ {frames['5M'].index[-1]} | {analysis.reason}")
             
             if analysis.signal:
                 status = auto_execute(analysis.signal, traders, state)
                 signals.append({
-                    "symbol": symbol, 
-                    "direction": analysis.signal.direction,
-                    "entry": analysis.signal.entry, 
-                    "sl": analysis.signal.stop_loss,
-                    "tp": analysis.signal.take_profit, 
-                    "reason": analysis.signal.reason,
-                    "time": analysis.signal.bar_time, 
-                    "status": status
+                    "symbol": symbol, "direction": analysis.signal.direction,
+                    "entry": analysis.signal.entry, "sl": analysis.signal.stop_loss,
+                    "tp": analysis.signal.take_profit, "reason": analysis.signal.reason,
+                    "time": analysis.signal.bar_time, "status": status
                 })
                 log.info("[%s] SIGNAL %s | %s", symbol, analysis.signal.direction, status)
             else:
-                if analysis.reason not in ("outside session", "1H neutral"):
+                if analysis.reason not in ("outside session", "1H neutral", "no 15M/5M sweep at S/R"):
                     warnings.append(f"{name}: {analysis.reason}")
                     
         except Exception as e:
@@ -176,46 +170,13 @@ def scan_once() -> dict:
             warnings.append(f"{name}: {e}")
 
     monitor(traders, price_bars)
-    # --- ADD THIS BLOCK TO MONITOR AND CLOSE TRADES ---
-for user in traders:
-    try:
-        with account_lock(user):
-            acct = load_account(user)
-            if acct.positions:
-                # Check current prices against TP/SL
-                for pos in acct.positions[:]: 
-                    current_price = float(price_bars[pos.symbol]["Close"].iloc[-1])
-                    
-                    # If LONG and hits TP or SL
-                    if pos.side == "LONG":
-                        if current_price >= pos.take_profit:
-                            acct.balance += pos.risk_usd * RR_TARGET
-                            acct.positions.remove(pos)
-                            send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"✅ CLOSED {pos.symbol} LONG - TP HIT!")
-                        elif current_price <= pos.stop_loss:
-                            acct.balance -= pos.risk_usd
-                            acct.positions.remove(pos)
-                            send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"❌ CLOSED {pos.symbol} LONG - SL HIT!")
-                            
-                    # If SHORT and hits TP or SL
-                    elif pos.side == "SHORT":
-                        if current_price <= pos.take_profit:
-                            acct.balance += pos.risk_usd * RR_TARGET
-                            acct.positions.remove(pos)
-                            send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"✅ CLOSED {pos.symbol} SHORT - TP HIT!")
-                        elif current_price >= pos.stop_loss:
-                            acct.balance -= pos.risk_usd
-                            acct.positions.remove(pos)
-                            send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"❌ CLOSED {pos.symbol} SHORT - SL HIT!")
-                
-                save_account(user, acct)
-    except Exception as e:
-        log.error(f"Monitoring failed for {user}: {e}")
-# --------------------------------------------------
+    
     state["scanned"] = scanned
     state["warnings"] = warnings
     state["signals"] = signals[-MAX_SIGNALS:]
     save_state(state)
+    
+    # THIS IS THE LINE THAT WAS CAUSING THE ERROR - IT NOW HAS 4 SPACES
     return state
 
 def run_forever() -> None:
