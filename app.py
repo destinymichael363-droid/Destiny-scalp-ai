@@ -23,10 +23,9 @@ try:
     from broker import account_lock, load_account
     from worker import scan_once
     from data_loader import fetch_all_timeframes
-    # UPDATED IMPORTS TO MATCH NEW STRATEGY.PY
     from strategy import (
         detect_sr_zones, detect_dominant_trend, 
-        detect_premium_discount, find_1m_ob_fvg_entry
+        detect_premium_discount, find_1m_ob_fvg_entry, _find_pivots
     )
     CORE_OK = True
 except Exception as e:
@@ -60,7 +59,10 @@ st.session_state.page = st.sidebar.radio("Navigation", PAGES, index=PAGES.index(
 st.sidebar.divider()
 
 symbols = [s for _, s in WATCHLIST]
-st.session_state.symbol = st.sidebar.selectbox("Market", symbols)
+if symbols:
+    st.session_state.symbol = st.sidebar.selectbox("Market", symbols)
+else:
+    st.sidebar.warning("WATCHLIST is empty in config.py")
 
 if st.sidebar.button("Refresh Data", use_container_width=True):
     _cached_tf.clear()
@@ -89,66 +91,6 @@ def build_chart(frames: dict, symbol: str, selected_tf: str):
     if df is None or df.empty: 
         return go.Figure()
 
-    # Limit the candles for performance (e.g., last 150 bars)
-    df = df.tail(150)
-    x = pd.to_datetime(df.index)
-    
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.8, 0.2], vertical_spacing=0.03)
-    
-    fig.add_trace(go.Candlestick(
-        x=x, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
-        increasing=dict(line=dict(width=1.5, color="#26a69a"), fillcolor="#26a69a"), 
-        decreasing=dict(line=dict(width=1.5, color="#ef5350"), fillcolor="#ef5350"),
-        showlegend=False
-    ), row=1, col=1)
-    
-    colors = ["#26a69a" if c >= o else "#ef5350" for o, c in zip(df["Open"], df["Close"])]
-    fig.add_trace(go.Bar(x=x, y=df["Volume"], marker_color=colors, opacity=0.4, showlegend=False), row=2, col=1)
-
-    # --- ADD BOS & LIQUIDITY (Pine Script Translation) ---
-    if CORE_OK:
-        from strategy import _find_pivots
-        highs, lows = _find_pivots(df, 3) # strength 3
-        
-        # Draw Liquidity Levels (BSL / SSL)
-        for idx, price in highs[-5:]:
-            fig.add_hline(y=price, line=dict(color="#2962FF", width=1, dash="dash"), row=1, col=1)
-        for idx, price in lows[-5:]:
-            fig.add_hline(y=price, line=dict(color="#FF9800", width=1, dash="dash"), row=1, col=1)
-            
-        # Draw BOS Lines
-        close = df["Close"]
-        prev_close = close.shift(1)
-        for idx, price in highs[-3:]:
-            # If a candle closed above the high
-            if any((close.iloc[idx+1:] > price) & (prev_close.iloc[idx+1:] <= price)):
-                fig.add_hline(y=price, line=dict(color="#00C853", width=2), row=1, col=1)
-        for idx, price in lows[-3:]:
-            # If a candle closed below the low
-            if any((close.iloc[idx+1:] < price) & (prev_close.iloc[idx+1:] >= price)):
-                fig.add_hline(y=price, line=dict(color="#F23645", width=2), row=1, col=1)
-
-        # Draw S/R Zones based on selected timeframe
-        if selected_tf in ["15M", "5M"]:
-            from strategy import detect_sr_zones
-            zones = detect_sr_zones(df)
-            for z in zones:
-                color = "rgba(242,54,69,0.15)" if z.kind == "resistance" else "rgba(8,153,129,0.15)"
-                border = "#F23645" if z.kind == "resistance" else "#089981"
-                fig.add_hrect(y0=z.low, y1=z.high, fillcolor=color, line=dict(color=border, width=1), row=1, col=1)
-
-        # Draw OB / FVG Entry (Only show on 1M chart)
-        if selected_tf == "1M":
-            from strategy import detect_dominant_trend, find_1m_ob_fvg_entry
-            df1h = frames.get("1H")
-# ============================================================
-# CHART BUILDER
-# ============================================================
-def build_chart(frames: dict, symbol: str, selected_tf: str):
-    df = frames.get(selected_tf)
-    if df is None or df.empty: 
-        return go.Figure()
-
     df = df.tail(150)
     x = pd.to_datetime(df.index)
     
@@ -165,8 +107,6 @@ def build_chart(frames: dict, symbol: str, selected_tf: str):
     fig.add_trace(go.Bar(x=x, y=df["Volume"], marker_color=colors, opacity=0.4, showlegend=False), row=2, col=1)
 
     if CORE_OK:
-        from strategy import _find_pivots, detect_sr_zones, detect_dominant_trend, find_1m_ob_fvg_entry
-        
         # --- BOS & LIQUIDITY ---
         highs, lows = _find_pivots(df, 3)
         for idx, price in highs[-5:]:
@@ -212,43 +152,7 @@ def build_chart(frames: dict, symbol: str, selected_tf: str):
     return fig
 
 # ============================================================
-# CHART PAGE
-# ============================================================
-def render_chart():
-    if not CORE_OK: 
-        st.error("Data modules missing.")
-        return
-    
-    # Add Timeframe Selector
-    tf_options = ["1M", "5M", "15M", "1H", "4H"]
-    selected_tf = st.radio("Select Timeframe", tf_options, horizontal=True, index=1) 
-    
-    frames = _cached_tf(st.session_state.symbol)
-    # Pass the selected_tf into the function
-    fig = build_chart(frames, st.session_state.symbol, selected_tf)
-    
-    st.plotly_chart(fig, use_container_width=True, config={
-        "scrollZoom": True, 
-        "displayModeBar": True,
-        "modeBarButtonsToRemove": ["lasso2d", "select2d"]
-    })
-    
-    # Add a Timeframe Selector specifically for the chart
-    tf_options = ["1M", "5M", "15M", "1H", "4H"]
-    selected_tf = st.radio("Select Timeframe", tf_options, horizontal=True, index=1) # Default 5M
-    
-    frames = _cached_tf(st.session_state.symbol)
-    fig = build_chart(frames, st.session_state.symbol, selected_tf)
-    
-    # config removes the ugly modebar and makes it easier to zoom
-    st.plotly_chart(fig, use_container_width=True, config={
-        "scrollZoom": True, 
-        "displayModeBar": True,
-        "modeBarButtonsToRemove": ["lasso2d", "select2d"]
-    })
-
-# ============================================================
-# PAGES
+# PAGE RENDERERS
 # ============================================================
 def render_dashboard():
     state = load_state()
@@ -271,11 +175,49 @@ def render_chart():
     if not CORE_OK: 
         st.error("Data modules missing.")
         return
+    
+    tf_options = ["1M", "5M", "15M", "1H", "4H"]
+    selected_tf = st.radio("Select Timeframe", tf_options, horizontal=True, index=1) 
+    
     frames = _cached_tf(st.session_state.symbol)
-    fig = build_chart(frames, st.session_state.symbol)
-    st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True})
+    fig = build_chart(frames, st.session_state.symbol, selected_tf)
+    
+    st.plotly_chart(fig, use_container_width=True, config={
+        "scrollZoom": True, 
+        "displayModeBar": True,
+        "modeBarButtonsToRemove": ["lasso2d", "select2d"]
+    })
 
+def render_account():
+    st.subheader("Virtual Account")
+    if not CORE_OK: return
+    with account_lock(st.session_state.username):
+        acct = load_account(st.session_state.username)
+    
+    c1, c2 = st.columns(2)
+    c1.metric("Balance", f"${getattr(acct, 'balance', 0):,.2f}")
+    c2.metric("Starting Balance", f"${getattr(acct, 'starting_balance', 10000.0):,.2f}")
+    
+    if acct.positions:
+        st.write("### Open Positions")
+        st.dataframe(pd.DataFrame([p.to_dict() for p in acct.positions]), use_container_width=True, hide_index=True)
+    else:
+        st.info("No open positions.")
+        
+    if acct.trade_history:
+        st.write("### Trade History")
+        st.dataframe(pd.DataFrame(acct.trade_history), use_container_width=True, hide_index=True)
 
+def render_signals():
+    state = load_state()
+    signals = state.get("signals", [])
+    if not signals: 
+        st.info("No signals yet.")
+    else:
+        st.dataframe(pd.DataFrame(signals), use_container_width=True, hide_index=True)
+
+def render_settings():
+    st.json({"App": APP_NAME, "RR": RR_TARGET, "Data": DATA_SOURCE_NAME})
 
 # ============================================================
 # ROUTING
