@@ -164,37 +164,7 @@ def render_chart():
     fig = build_chart(frames, st.session_state.symbol)
     st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True})
 
-def render_account():
-    st.subheader("Virtual Account")
-    if not CORE_OK: return
-    with account_lock(st.session_state.username):
-        acct = load_account(st.session_state.username)
-    
-    # NOTE: If the $10,000 is missing, it's because 'starting_balance' is missing in broker.py
-    c1, c2 = st.columns(2)
-    c1.metric("Balance", f"${getattr(acct, 'balance', 0):,.2f}")
-    c2.metric("Starting Balance", f"${getattr(acct, 'starting_balance', 10000.0):,.2f}")
-    
-    if acct.positions:
-        st.write("### Open Positions")
-        st.dataframe(pd.DataFrame([p.to_dict() for p in acct.positions]), use_container_width=True, hide_index=True)
-    else:
-        st.info("No open positions.")
-        
-    if acct.trade_history:
-        st.write("### Trade History")
-        st.dataframe(pd.DataFrame(acct.trade_history), use_container_width=True, hide_index=True)
 
-def render_signals():
-    state = load_state()
-    signals = state.get("signals", [])
-    if not signals: 
-        st.info("No signals yet.")
-    else:
-        st.dataframe(pd.DataFrame(signals), use_container_width=True, hide_index=True)
-
-def render_settings():
-    st.json({"App": APP_NAME, "RR": RR_TARGET, "Data": DATA_SOURCE_NAME})
 
 # ============================================================
 # ROUTING
