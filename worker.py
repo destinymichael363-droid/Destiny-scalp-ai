@@ -1,4 +1,4 @@
-def__future__ import annotations
+from__future__ import annotations
 
 import json
 import logging
