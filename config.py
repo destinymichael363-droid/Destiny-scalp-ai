@@ -21,7 +21,6 @@ WATCHLIST = [
 DEFAULT_RISK_PCT = 1.0  
 RR_TARGET = 2.0         
 SL_ATR_BUFFER = 0.5     
-ATR_LENGTH = 14   
 
 USE_SESSION_FILTER = True
 SESSION_START_UTC = 7   
@@ -52,6 +51,6 @@ INTERVAL_MAP = {
     "4H": {"interval": "4h"},
     "1H": {"interval": "1h"},
     "15M": {"interval": "15min"},
-    "5M": {"interval": "5min"}
-    "1M": ("interval": "1min")
+    "5M": {"interval": "5min"},
+    "1M": {"interval": "1min"}
 }
