@@ -106,6 +106,7 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int)
     colors = ["#26a69a" if c >= o else "#ef5350" for o, c in zip(df["Open"], df["Close"])]
     fig.add_trace(go.Bar(x=x, y=df["Volume"], marker_color=colors, opacity=0.4, showlegend=False), row=2, col=1)
 
+    # Live Price Line
     current_price = float(df["Close"].iloc[-1])
     prev_price = float(df["Close"].iloc[-2]) if len(df) > 1 else current_price
     price_color = "#26a69a" if current_price >= prev_price else "#ef5350"
@@ -121,8 +122,8 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int)
     )
 
     if CORE_OK:
+        # Draw BOS & Liquidity Lines
         highs, lows = _find_pivots(df, 3)
-        
         for idx, price in highs[-5:]:
             fig.add_hline(y=price, line=dict(color="#2962FF", width=1, dash="dash"), row=1, col=1)
         for idx, price in lows[-5:]:
@@ -137,17 +138,19 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int)
             if any((close.iloc[idx+1:] < price) & (prev_close.iloc[idx+1:] >= price)):
                 fig.add_hline(y=price, line=dict(color="#F23645", width=2), row=1, col=1)
 
-        if selected_tf in ["15M", "5M"]:
+        # Draw S/R Zones on 15M, 1H, and 4H
+        if selected_tf in ["15M", "1H", "4H"]:
             zones = detect_sr_zones(df)
             for z in zones:
                 color = "rgba(242,54,69,0.15)" if z.kind == "resistance" else "rgba(8,153,129,0.15)"
                 border = "#F23645" if z.kind == "resistance" else "#089981"
                 fig.add_hrect(y0=z.low, y1=z.high, fillcolor=color, line=dict(color=border, width=1), row=1, col=1)
 
-        if selected_tf == "5M":
+        # Draw 1M OB/FVG on 1M chart
+        if selected_tf == "1M":
             df1h = frames.get("1H")
             bias = detect_dominant_trend(df1h) if df1h is not None else 0
-            setup = find_5m_ob_fvg_entry(df, bias)
+            setup = find_1m_ob_fvg_overlap(df, bias)
             if setup:
                 fig.add_hrect(y0=setup["ob_low"], y1=setup["ob_high"], fillcolor="rgba(8,153,129,0.25)", line=dict(color="#089981", width=1), row=1, col=1)
                 fig.add_hrect(y0=setup["fvg_low"], y1=setup["fvg_high"], fillcolor="rgba(41,98,255,0.25)", line=dict(color="#2962FF", width=1), row=1, col=1)
@@ -190,7 +193,7 @@ def render_chart():
     
     col1, col2 = st.columns([2, 2])
     with col1:
-        tf_options = ["5M", "15M", "1H", "4H"]
+        tf_options = [ "1M", "5M", "15M", "1H", "4H"]
         selected_tf = st.radio("Select Timeframe", tf_options, horizontal=True, index=0)
     with col2:
         lookback = st.select_slider(
