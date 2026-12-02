@@ -45,22 +45,33 @@ except Exception as e:
 # ============================================================
 # PAGE CONFIG & STATE
 # ============================================================
-st.set_page_config(page_title=APP_NAME, page_icon="⚡", layout="wide")
-import streamlit as st
+st.set_page_config(
+    page_title=APP_NAME, 
+    page_icon="⚡", 
+    layout="wide", 
+    initial_sidebar_state="expanded" # Keep your custom sidebar open
+)
 
-# Hide the default Streamlit menu, footer, and header
-hide_streamlit_style = """
+# --- REMOVE STREAMLIT BRANDING ONLY ---
+hide_streamlit_branding = """
 <style>
+/* Hides the top right menu and the "Deploy" button */
 #MainMenu {visibility: hidden;}
-footer {visibility: hidden;}
 header {visibility: hidden;}
+
+/* Hides the "Made with Streamlit" footer */
+footer {visibility: hidden;}
+
+/* Removes the empty space left at the top after hiding the header */
+.block-container {padding-top: 1rem;}
 </style>
 """
-st.markdown(hide_streamlit_style, unsafe_allow_html=True)
+st.markdown(hide_streamlit_branding, unsafe_allow_html=True)
+# --------------------------------------
+
 @st.cache_data(ttl=60, show_spinner=False)
 def _cached_tf(symbol: str) -> dict[str, pd.DataFrame]:
     return fetch_all_timeframes(symbol, closed_only=True)
-
 DEFAULTS = {"username": "default", "page": "Dashboard", "symbol": GOLD_SYMBOL}
 for k, v in DEFAULTS.items():
     if k not in st.session_state: st.session_state[k] = v
