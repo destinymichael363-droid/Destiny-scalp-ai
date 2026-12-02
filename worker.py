@@ -1,4 +1,4 @@
-from __future__ import annotations
+def__future__ import annotations
 
 import json
 import logging
@@ -104,28 +104,52 @@ def monitor(traders: list[str], price_bars: dict[str, pd.DataFrame]) -> None:
                     for pos in acct.positions[:]:
                         df = price_bars.get(pos.symbol)
                         if df is None or df.empty: continue
+                        
                         current_price = float(df["Close"].iloc[-1])
                         
-                        # Check LONGs
+                        # Calculate Risk Distance (Entry to SL)
+                        risk_distance = abs(pos.entry_price - pos.stop_loss)
+                        
+                        # --- CHECK 1: LONG POSITIONS ---
                         if pos.side == "LONG":
+                            # 1. Check if we hit Take Profit
                             if current_price >= pos.take_profit:
                                 close_position(user, pos.id, current_price, "TP")
                                 send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"✅ CLOSED {pos.symbol} LONG - TP HIT!")
+                            
+                            # 2. Check if we hit Stop Loss
                             elif current_price <= pos.stop_loss:
                                 close_position(user, pos.id, current_price, "SL")
                                 send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"❌ CLOSED {pos.symbol} LONG - SL HIT!")
-                                
-                        # Check SHORTs
+                            
+                            # 3. Check for Breakeven (1:1 RR)
+                            elif not pos.at_breakeven and current_price >= (pos.entry_price + risk_distance):
+                                pos.stop_loss = pos.entry_price
+                                pos.at_breakeven = True
+                                save_account(user, acct)
+                                send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"🛡️ {pos.symbol} LONG: SL moved to Breakeven (1:1 Hit)")
+
+                        # --- CHECK 2: SHORT POSITIONS ---
                         elif pos.side == "SHORT":
+                            # 1. Check if we hit Take Profit
                             if current_price <= pos.take_profit:
                                 close_position(user, pos.id, current_price, "TP")
                                 send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"✅ CLOSED {pos.symbol} SHORT - TP HIT!")
+                            
+                            # 2. Check if we hit Stop Loss
                             elif current_price >= pos.stop_loss:
                                 close_position(user, pos.id, current_price, "SL")
                                 send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"❌ CLOSED {pos.symbol} SHORT - SL HIT!")
+                            
+                            # 3. Check for Breakeven (1:1 RR)
+                            elif not pos.at_breakeven and current_price <= (pos.entry_price - risk_distance):
+                                pos.stop_loss = pos.entry_price
+                                pos.at_breakeven = True
+                                save_account(user, acct)
+                                send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"🛡️ {pos.symbol} SHORT: SL moved to Breakeven (1:1 Hit)")
+                                
         except Exception:
-            log.exception("Monitor failed for %s", user)
-
+            log.exception("Monitor failed for %s", user)r
 def scan_once() -> dict:
     state = load_state()
     state["status"] = "running"
