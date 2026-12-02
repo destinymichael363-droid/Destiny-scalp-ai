@@ -46,32 +46,35 @@ except Exception as e:
 # PAGE CONFIG & STATE
 # ============================================================
 st.set_page_config(
-    page_title=APP_NAME, 
-    page_icon="⚡", 
+    page_title="Destiny AI",  # <--- This changes the name in the browser tab and home screen
+    page_icon="⚡",            # <--- You can use any emoji here, or a URL to a custom logo
     layout="wide", 
-    initial_sidebar_state="expanded" # Keep your custom sidebar open
+    initial_sidebar_state="expanded"
 )
 
-# --- REMOVE STREAMLIT BRANDING ONLY ---
+# --- FIX MOBILE APP NAME AND ICON ---
+st.markdown(
+    """
+    <head>
+        <title>Destiny AI</title>
+        <link rel="apple-touch-icon" href="https://cdn-icons-png.flaticon.com/512/2933/2933245.png">
+        <meta name="apple-mobile-web-app-title" content="Destiny AI">
+        <meta name="application-name" content="Destiny AI">
+    </head>
+    """,
+    unsafe_allow_html=True
+)
+
 hide_streamlit_branding = """
 <style>
-/* Hides the top right menu, Deploy button, and streamlit header */
 #MainMenu {visibility: hidden;}
-header {visibility: hidden;}
-[data-testid="stHeader"] {display: none !important;}
-.stApp > header {display: none !important;}
-.stApp > div:first-child {padding-top: 0px !important;}
-
-/* Hides the "Made with Streamlit" footer */
+.stDeployButton {display: none;}
+[data-testid="stToolbar"] {visibility: hidden;}
 footer {visibility: hidden;}
-[data-testid="stFooter"] {display: none !important;}
-
-/* Removes the empty space left at the top after hiding the header */
-.block-container {padding-top: 2rem !important;}
+.block-container {padding-top: 1rem !important;}
 </style>
 """
 st.markdown(hide_streamlit_branding, unsafe_allow_html=True)
-# --------------------------------------
 
 @st.cache_data(ttl=60, show_spinner=False)
 def _cached_tf(symbol: str) -> dict[str, pd.DataFrame]:
