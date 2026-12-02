@@ -55,15 +55,19 @@ st.set_page_config(
 # --- REMOVE STREAMLIT BRANDING ONLY ---
 hide_streamlit_branding = """
 <style>
-/* Hides the top right menu and the "Deploy" button */
+/* Hides the top right menu, Deploy button, and streamlit header */
 #MainMenu {visibility: hidden;}
 header {visibility: hidden;}
+[data-testid="stHeader"] {display: none !important;}
+.stApp > header {display: none !important;}
+.stApp > div:first-child {padding-top: 0px !important;}
 
 /* Hides the "Made with Streamlit" footer */
 footer {visibility: hidden;}
+[data-testid="stFooter"] {display: none !important;}
 
 /* Removes the empty space left at the top after hiding the header */
-.block-container {padding-top: 1rem;}
+.block-container {padding-top: 2rem !important;}
 </style>
 """
 st.markdown(hide_streamlit_branding, unsafe_allow_html=True)
