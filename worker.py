@@ -149,7 +149,7 @@ def monitor(traders: list[str], price_bars: dict[str, pd.DataFrame]) -> None:
                                 send_telegram_alert(os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"), f"🛡️ {pos.symbol} SHORT: SL moved to Breakeven (1:1 Hit)")
                                 
         except Exception:
-            log.exception("Monitor failed for %s", user)r
+            log.exception("Monitor failed for %s", user)
 def scan_once() -> dict:
     state = load_state()
     state["status"] = "running"
