@@ -45,36 +45,30 @@ except Exception as e:
 # ============================================================
 # PAGE CONFIG & STATE
 # ============================================================
+# ============================================================
+# PAGE CONFIG & STATE
+# ============================================================
 st.set_page_config(
-    page_title="Destiny AI",  # <--- This changes the name in the browser tab and home screen
-    page_icon="⚡",            # <--- You can use any emoji here, or a URL to a custom logo
+    page_title="Destiny AI", 
+    page_icon="https://cdn-icons-png.flaticon.com/512/2933/2933245.png", # Direct link to a custom icon
     layout="wide", 
     initial_sidebar_state="expanded"
 )
 
-# --- FIX MOBILE APP NAME AND ICON ---
+# Force the mobile browser to use this name and icon
 st.markdown(
     """
     <head>
         <title>Destiny AI</title>
         <link rel="apple-touch-icon" href="https://cdn-icons-png.flaticon.com/512/2933/2933245.png">
+        <link rel="icon" type="image/png" href="https://cdn-icons-png.flaticon.com/512/2933/2933245.png">
         <meta name="apple-mobile-web-app-title" content="Destiny AI">
         <meta name="application-name" content="Destiny AI">
+        <meta name="mobile-web-app-capable" content="yes">
     </head>
     """,
     unsafe_allow_html=True
 )
-
-hide_streamlit_branding = """
-<style>
-#MainMenu {visibility: hidden;}
-.stDeployButton {display: none;}
-[data-testid="stToolbar"] {visibility: hidden;}
-footer {visibility: hidden;}
-.block-container {padding-top: 1rem !important;}
-</style>
-"""
-st.markdown(hide_streamlit_branding, unsafe_allow_html=True)
 
 @st.cache_data(ttl=60, show_spinner=False)
 def _cached_tf(symbol: str) -> dict[str, pd.DataFrame]:
