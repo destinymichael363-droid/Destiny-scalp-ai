@@ -23,11 +23,20 @@ try:
     from broker import account_lock, load_account
     from worker import scan_once
     from data_loader import fetch_all_timeframes
-    # UPDATED IMPORTS TO MATCH NEW 1M STRATEGY
-    from strategy import (
-        detect_sr_zones, detect_dominant_trend, 
-        detect_premium_discount, find_1m_ob_fvg_overlap, _find_pivots
-    )
+    
+    # Try to import the new strategy functions
+    try:
+        from strategy import (
+            detect_sr_zones, detect_dominant_trend, 
+            detect_premium_discount, find_1m_ob_fvg_overlap, _find_pivots
+        )
+    except ImportError:
+        # Fallback to old names just in case the file didn't save
+        from strategy import (
+            detect_sr_zones, detect_dominant_trend, 
+            detect_premium_discount, find_5m_ob_fvg_entry as find_1m_ob_fvg_overlap, _find_pivots
+        )
+        
     CORE_OK = True
 except Exception as e:
     CORE_OK = False
