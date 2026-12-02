@@ -24,8 +24,9 @@ try:
     from worker import scan_once
     from data_loader import fetch_all_timeframes
     from strategy import (
-        detect_dominant_trend, detect_sr_zones,
-        detect_premium_discount, find_5m_ob_fvg_entry, _find_pivots
+    detect_sr_zones, detect_dominant_trend, 
+    detect_premium_discount, find_1m_ob_fvg_overlap, _find_pivots
+    )
     )
     CORE_OK = True
 except Exception as e:
