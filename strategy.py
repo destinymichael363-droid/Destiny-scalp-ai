@@ -259,6 +259,84 @@ def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
         res.reason = "1H neutral/choppy"
         return res
         
+    # 2. Major S/R Zones (15M, 1H, 4H only - No 5M here)
+    zones_4h = detect_sr_zones(df_4h)
+    zones_1h = detect_sr_zones(df_1h)
+    zones_15m = detect_sr_zones(df_15m)
+    major_sr_zones = zones_4h + zones_1h + zones_15m
+    
+    # 3. Minor S/R Zones (5M only)
+    minor_sr_zones = detect_sr_zones(df_5m)
+    
+    # 4. Premium/Discount
+    res.premium_discount = detect_premium_discount(df_1h)
+    
+    # 5. THE 1M TRIGGER
+    # We look for a sweep on the 1M chart of the MINOR (5M) zones OR MAJOR zones
+    # to catch the precise reversal.
+    all_zones_for_sweep = major_sr_zones + minor_sr_zones
+    
+    # Check if the 1M chart just swept one of the S/R levels
+    sweep_1m = detect_liquidity_sweep(df_1m, all_zones_for_sweep, res.bias_1h)
+    
+    # We also still check if the 15M/5M swept a major level, just to filter out bad trades
+    sweep_15m = detect_liquidity_sweep(df_15m, major_sr_zones, res.bias_1h)
+    
+    if not (sweep_1m or sweep_15m):
+        res.reason = "no 1M/15M sweep at S/R"
+        return res
+        
+    # 6. 1M OB/FVG Overlap Entry (After the sweep)
+    res.setup_1m = find_1m_ob_fvg_overlap(df_1m, res.bias_1h)
+    if not res.setup_1m:
+        res.reason = "no 1M OB+FVG overlap after sweep"
+        return res
+        
+    # 7. 15M CONFLICT FILTER (No flips, avoid opposing zones)
+    if detect_opposing_zone(df_15m, res.bias_1h):
+        res.reason = "conflicting 15M opposing zone"
+        return res
+        
+    # 8. Final Checks
+    price = float(df_1m["Close"].iloc[-1])
+    mid = res.premium_discount.get("mid", price)
+    
+    if res.bias_1h == 1 and price > mid:
+        res.reason = "long not in discount"
+        return res
+    if res.bias_1h == -1 and price < mid:
+        res.reason = "short not in premium"
+        return res
+
+    sl_dist = res.setup_1m["atr"] * SL_ATR_BUFFER
+    if res.bias_1h == 1:
+        sl = res.setup_1m["overlap_low"] - sl_dist
+        tp = price + abs(price - sl) * RR_TARGET
+        side = "LONG"
+    else:
+        sl = res.setup_1m["overlap_high"] + sl_dist
+        tp = price - abs(sl - price) * RR_TARGET
+        side = "SHORT"
+
+    loc = "DISCOUNT" if res.bias_1h == 1 else "PREMIUM"
+    
+    res.signal = StrategySignal(
+        symbol=symbol, 
+        direction=side, 
+        entry=round(price, 5), 
+        stop_loss=round(sl, 5), 
+        take_profit=round(tp, 5), 
+        rr_ratio=RR_TARGET,
+        reason="Major S/R + 1M Sweep + 1M OB/FVG",
+        bar_time=str(df_1m.index[-1]),
+        htf_bias="BULLISH" if res.bias_1h == 1 else "BEARISH", 
+        location=loc, 
+        sweep="1M SWEEP", 
+        setup="1M OB+FVG Overlap"
+    )
+    res.reason = "VALID"
+    return res
+        
     # 2. Major S/R Zones
     zones_4h = detect_sr_zones(df_4h)
     zones_1h = detect_sr_zones(df_1h)
