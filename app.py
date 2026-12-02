@@ -27,7 +27,7 @@ try:
     detect_sr_zones, detect_dominant_trend, 
     detect_premium_discount, find_1m_ob_fvg_overlap, _find_pivots
     )
-    )
+    
     CORE_OK = True
 except Exception as e:
     CORE_OK = False
