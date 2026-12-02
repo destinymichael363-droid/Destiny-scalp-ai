@@ -23,11 +23,11 @@ try:
     from broker import account_lock, load_account
     from worker import scan_once
     from data_loader import fetch_all_timeframes
+    # UPDATED IMPORTS TO MATCH NEW 1M STRATEGY
     from strategy import (
-    detect_sr_zones, detect_dominant_trend, 
-    detect_premium_discount, find_1m_ob_fvg_overlap, _find_pivots
+        detect_sr_zones, detect_dominant_trend, 
+        detect_premium_discount, find_1m_ob_fvg_overlap, _find_pivots
     )
-    
     CORE_OK = True
 except Exception as e:
     CORE_OK = False
@@ -53,7 +53,7 @@ current = st.session_state.page if st.session_state.page in PAGES else "Dashboar
 # SIDEBAR
 # ============================================================
 st.sidebar.title(f"⚡ {APP_NAME}")
-st.sidebar.caption("1H Trend -> 15M/5M S/R Sweep -> 5M OB/FVG")
+st.sidebar.caption("1H Trend -> S/R Sweep -> 1M OB/FVG")
 st.sidebar.divider()
 
 st.session_state.page = st.sidebar.radio("Navigation", PAGES, index=PAGES.index(current))
@@ -107,7 +107,6 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int)
     colors = ["#26a69a" if c >= o else "#ef5350" for o, c in zip(df["Open"], df["Close"])]
     fig.add_trace(go.Bar(x=x, y=df["Volume"], marker_color=colors, opacity=0.4, showlegend=False), row=2, col=1)
 
-    # Live Price Line
     current_price = float(df["Close"].iloc[-1])
     prev_price = float(df["Close"].iloc[-2]) if len(df) > 1 else current_price
     price_color = "#26a69a" if current_price >= prev_price else "#ef5350"
@@ -123,8 +122,8 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int)
     )
 
     if CORE_OK:
-        # Draw BOS & Liquidity Lines
         highs, lows = _find_pivots(df, 3)
+        
         for idx, price in highs[-5:]:
             fig.add_hline(y=price, line=dict(color="#2962FF", width=1, dash="dash"), row=1, col=1)
         for idx, price in lows[-5:]:
@@ -139,7 +138,6 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int)
             if any((close.iloc[idx+1:] < price) & (prev_close.iloc[idx+1:] >= price)):
                 fig.add_hline(y=price, line=dict(color="#F23645", width=2), row=1, col=1)
 
-        # Draw S/R Zones on 15M, 1H, and 4H
         if selected_tf in ["15M", "1H", "4H"]:
             zones = detect_sr_zones(df)
             for z in zones:
@@ -147,7 +145,6 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int)
                 border = "#F23645" if z.kind == "resistance" else "#089981"
                 fig.add_hrect(y0=z.low, y1=z.high, fillcolor=color, line=dict(color=border, width=1), row=1, col=1)
 
-        # Draw 1M OB/FVG on 1M chart
         if selected_tf == "1M":
             df1h = frames.get("1H")
             bias = detect_dominant_trend(df1h) if df1h is not None else 0
@@ -194,8 +191,8 @@ def render_chart():
     
     col1, col2 = st.columns([2, 2])
     with col1:
-        tf_options = [ "1M", "5M", "15M", "1H", "4H"]
-        selected_tf = st.radio("Select Timeframe", tf_options, horizontal=True, index=0)
+        tf_options = ["1M", "5M", "15M", "1H", "4H"]
+        selected_tf = st.radio("Select Timeframe", tf_options, horizontal=True, index=1)
     with col2:
         lookback = st.select_slider(
             "Historical Lookback (Candles)", 
