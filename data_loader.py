@@ -4,7 +4,6 @@ import logging
 import os
 import requests
 import pandas as pd
-import yfinance as yf
 
 from config import OHLCV, TF_MINUTES
 
@@ -14,11 +13,6 @@ log = logging.getLogger("scalp_data")
 SUPPORTED_TIMEFRAMES = ("4H", "1H", "15M")
 
 BINANCE_INTERVAL_MAP = {"4H": "4h", "1H": "1h", "15M": "15m"}
-YF_INTERVAL_MAP = {
-    "4H": ("1h", "730d"),
-    "1H": ("1h", "730d"),
-    "15M": ("15m", "60d"),
-}
 
 def _empty() -> pd.DataFrame:
     return pd.DataFrame(columns=OHLCV, index=pd.DatetimeIndex([], tz="UTC", name="Datetime"))
@@ -71,13 +65,12 @@ def _fetch_twelvedata(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
     if not api_key:
         raise ValueError("Twelve Data API key missing")
         
-    interval = TF_MINUTES.get(timeframe)
-    # Map our TF to TwelveData interval string
+    # TwelveData uses specific interval strings
     td_interval = {"15M": "15min", "1H": "1h", "4H": "4h"}.get(timeframe)
     
     url = "https://api.twelvedata.com/time_series"
     params = {
-        "symbol": symbol,
+        "symbol": symbol,  # Make sure this is like "BTC/USD"
         "interval": td_interval,
         "outputsize": min(limit, 5000),
         "apikey": api_key,
@@ -86,6 +79,7 @@ def _fetch_twelvedata(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
     
     resp = requests.get(url, params=params, timeout=15)
     data = resp.json()
+    
     if data.get("status") == "error" or "values" not in data:
         raise RuntimeError(f"TwelveData error: {data.get('message', 'Unknown')}")
         
@@ -113,14 +107,6 @@ def _fetch_binance_btc(timeframe: str, limit: int) -> pd.DataFrame:
     } for k in raw]
     return _clean_ohlcv(pd.DataFrame(rows).set_index("Datetime"))
 
-def _fetch_yfinance(ticker: str, timeframe: str, limit: int) -> pd.DataFrame:
-    yf_interval, period = YF_INTERVAL_MAP[timeframe]
-    raw = yf.download(ticker, interval=yf_interval, period=period, progress=False)
-    cleaned = _clean_ohlcv(raw)
-    if timeframe == "4H" and not cleaned.empty:
-        cleaned = cleaned.resample("4h").agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
-    return cleaned.tail(int(limit))
-
 def fetch_ohlcv(symbol, timeframe, *, closed_only=True, tail=None):
     timeframe = str(timeframe).upper()
     limit = 2000
@@ -130,18 +116,19 @@ def fetch_ohlcv(symbol, timeframe, *, closed_only=True, tail=None):
     try:
         df = _fetch_twelvedata(symbol, timeframe, limit)
     except Exception as e:
-        log.warning(f"TwelveData failed for {symbol} {timeframe}: {e}. Using fallback.")
+        log.warning(f"TwelveData failed for {symbol} {timeframe}: {e}")
         
-    # 2. FALLBACKS
+    # 2. FALLBACK ONLY FOR BTC (Using Binance - No Yahoo)
     if df is None or df.empty:
-        try:
-            if "BTC" in symbol:
+        if "BTC" in symbol:
+            try:
                 df = _fetch_binance_btc(timeframe, limit)
-            else:
-                ticker = "GC=F" if "XAU" in symbol else symbol
-                df = _fetch_yfinance(ticker, timeframe, limit)
-        except Exception as e:
-            log.error(f"Fallback failed: {e}")
+            except Exception as e:
+                log.error(f"Binance fallback failed: {e}")
+                return _empty()
+        else:
+            # If Twelve Data failed for Forex/Gold, just return empty. Do not use Yahoo.
+            log.error(f"No fallback available for {symbol}. Twelve Data failed.")
             return _empty()
 
     if closed_only:
