@@ -2,16 +2,22 @@ from __future__ import annotations
 
 import logging
 import os
-import time
 import requests
 import pandas as pd
+import yfinance as yf
 
-from config import OHLCV, TF_MINUTES, WATCHLIST
+from config import OHLCV, TF_MINUTES
 
 log = logging.getLogger("scalp_data")
 
-# ONLY USING 4H, 1H, AND 15M NOW
 SUPPORTED_TIMEFRAMES = ("4H", "1H", "15M")
+
+BINANCE_INTERVAL_MAP = {"4H": "4h", "1H": "1h", "15M": "15m"}
+YF_INTERVAL_MAP = {
+    "4H": ("1h", "730d"),
+    "1H": ("1h", "730d"),
+    "15M": ("15m", "60d"),
+}
 
 def _empty() -> pd.DataFrame:
     return pd.DataFrame(columns=OHLCV, index=pd.DatetimeIndex([], tz="UTC", name="Datetime"))
@@ -59,105 +65,102 @@ def _drop_forming_bar(df: pd.DataFrame, bar_minutes: int) -> pd.DataFrame:
         return df.iloc[:-1]
     return df
 
-def _fetch_twelvedata_batch(symbols: list[str], timeframe: str, limit: int) -> dict[str, pd.DataFrame]:
-    """
-    Fetches multiple symbols in ONE API call to save credits.
-    """
+def _fetch_twelvedata(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
     api_key = (os.getenv("TWELVE_DATA_API_KEY") or "").strip()
     if not api_key:
         raise ValueError("Twelve Data API key missing")
         
     td_interval = {"15M": "15min", "1H": "1h", "4H": "4h"}.get(timeframe)
-    if not td_interval:
-        return {}
-
-    # Join symbols with commas for batch request
-    symbol_str = ",".join(symbols)
     
     url = "https://api.twelvedata.com/time_series"
     params = {
-        "symbol": symbol_str,
+        "symbol": symbol,
         "interval": td_interval,
         "outputsize": min(limit, 5000),
         "apikey": api_key,
         "format": "JSON"
     }
     
-    resp = requests.get(url, params=params, timeout=20)
+    resp = requests.get(url, params=params, timeout=15)
     data = resp.json()
-    
-    results = {}
-    
-    # Twelve Data returns a single dict if 1 symbol, or a dict of dicts if multiple
-    if len(symbols) == 1:
-        data = {symbols[0]: data}
-
-    for sym in symbols:
-        sym_data = data.get(sym, {})
+    if data.get("status") == "error" or "values" not in data:
+        raise RuntimeError(f"TwelveData error: {data.get('message', 'Unknown')}")
         
-        if sym_data.get("status") == "error" or "values" not in sym_data:
-            log.warning(f"TwelveData failed for {sym} {timeframe}: {sym_data.get('message', 'Unknown')}")
-            results[sym] = _empty()
-            continue
-            
-        rows = []
-        for v in sym_data["values"]:
-            rows.append({
-                "Datetime": v["datetime"],
-                "Open": float(v["open"]),
-                "High": float(v["high"]),
-                "Low": float(v["low"]),
-                "Close": float(v["close"]),
-                "Volume": float(v.get("volume", 0))
-            })
-        df = pd.DataFrame(rows).set_index("Datetime")
-        results[sym] = _clean_ohlcv(df, tail=limit)
-        
-    return results
+    rows = []
+    for v in data["values"]:
+        rows.append({
+            "Datetime": v["datetime"],
+            "Open": float(v["open"]),
+            "High": float(v["high"]),
+            "Low": float(v["low"]),
+            "Close": float(v["close"]),
+            "Volume": float(v.get("volume", 0))
+        })
+    df = pd.DataFrame(rows).set_index("Datetime")
+    return _clean_ohlcv(df)
 
-def fetch_all_timeframes_batch():
-    """
-    Fetches all symbols for all timeframes using batch requests.
-    Returns: dict[tf][symbol] = DataFrame
-    """
-    symbols = [sym for _, sym in WATCHLIST]
-    all_data = {}
+def _fetch_binance_btc(timeframe: str, limit: int) -> pd.DataFrame:
+    interval = BINANCE_INTERVAL_MAP[timeframe]
+    url = "https://data-api.binance.vision/api/v3/klines"
+    resp = requests.get(url, params={"symbol": "BTCUSDT", "interval": interval, "limit": min(limit, 1000)}, timeout=15)
+    raw = resp.json()
+    rows = [{
+        "Datetime": pd.to_datetime(int(k[0]), unit="ms", utc=True),
+        "Open": k[1], "High": k[2], "Low": k[3], "Close": k[4], "Volume": k[5]
+    } for k in raw]
+    return _clean_ohlcv(pd.DataFrame(rows).set_index("Datetime"))
+
+def _fetch_yfinance(ticker: str, timeframe: str, limit: int) -> pd.DataFrame:
+    yf_interval, period = YF_INTERVAL_MAP[timeframe]
+    # Use a session with a user-agent to avoid 401 errors
+    session = requests.Session()
+    session.headers.update({'User-Agent': 'Mozilla/5.0'})
+    raw = yf.download(ticker, interval=yf_interval, period=period, progress=False, session=session)
+    cleaned = _clean_ohlcv(raw)
+    if timeframe == "4H" and not cleaned.empty:
+        cleaned = cleaned.resample("4h").agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
+    return cleaned.tail(int(limit))
+
+def fetch_ohlcv(symbol, timeframe, *, closed_only=True, tail=None):
+    timeframe = str(timeframe).upper()
+    limit = 2000
+    df = None
     
-    for tf in SUPPORTED_TIMEFRAMES:
-        log.info(f"Batch fetching {tf} for {len(symbols)} symbols...")
+    # 1. TRY TWELVE DATA FIRST
+    try:
+        df = _fetch_twelvedata(symbol, timeframe, limit)
+        log.info(f"TwelveData success for {symbol} {timeframe}")
+    except Exception as e:
+        log.warning(f"TwelveData failed for {symbol} {timeframe}: {e}. Using fallback.")
+        
+    # 2. FALLBACKS
+    if df is None or df.empty:
         try:
-            batch_result = _fetch_twelvedata_batch(symbols, tf, 2000)
-            all_data[tf] = batch_result
-        except Exception as e:
-            log.error(f"Batch fetch failed for {tf}: {e}")
-            all_data[tf] = {sym: _empty() for sym in symbols}
-            
-        # Sleep for 2 seconds between timeframes to guarantee we stay under 8 req/min
-        time.sleep(2)
-        
-    # Now we have all_data[tf][symbol], we need to restructure for the worker
-    # The worker expects frames[symbol][tf], so we transpose it.
-    restructured = {}
-    for sym in symbols:
-        restructured[sym] = {}
-        for tf in SUPPORTED_TIMEFRAMES:
-            df = all_data.get(tf, {}).get(sym, _empty())
-            
-            # Drop the forming bar if requested (usually handled in worker, but safe here)
-            if not df.empty:
-                df = _drop_forming_bar(df, TF_MINUTES.get(tf, 0))
+            if "BTC" in symbol:
+                df = _fetch_binance_btc(timeframe, limit)
+                log.info(f"Binance fallback success for {symbol} {timeframe}")
+            else:
+                # Map symbols to correct Yahoo Finance tickers
+                if "XAU" in symbol:
+                    ticker = "GC=F"  # Gold futures
+                elif "EUR" in symbol:
+                    ticker = "EURUSD=X"
+                elif "WTI" in symbol:
+                    ticker = "CL=F"  # Crude Oil futures
+                else:
+                    ticker = symbol
                 
-            restructured[sym][tf] = df
-            
-    return restructured
+                df = _fetch_yfinance(ticker, timeframe, limit)
+                log.info(f"Yahoo fallback success for {symbol} ({ticker}) {timeframe}")
+        except Exception as e:
+            log.error(f"All sources failed for {symbol} {timeframe}: {e}")
+            return _empty()
 
-# Keep this function for compatibility with your worker.py
+    if closed_only:
+        df = _drop_forming_bar(df, TF_MINUTES.get(timeframe, 0))
+    if tail:
+        df = df.tail(int(tail))
+    return df
+
 def fetch_all_timeframes(symbol, *, closed_only=True):
-    """
-    We ignore the 'symbol' argument here and just fetch the batch for all.
-    The worker will pull its specific symbol from the pre-fetched batch.
-    """
-    batch_data = fetch_all_timeframes_batch()
-    if symbol in batch_data:
-        return batch_data[symbol]
-    return {tf: _empty() for tf in SUPPORTED_TIMEFRAMES}
+    return {tf: fetch_ohlcv(symbol, tf, closed_only=closed_only) for tf in SUPPORTED_TIMEFRAMES}
