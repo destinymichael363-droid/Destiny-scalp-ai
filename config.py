@@ -13,7 +13,7 @@ WATCHLIST = [
     ("Bitcoin", "BTCUSD")
     ("Xauusd",  "XAUUSD")
     ("Eurusd",  "EURUSD")
-    ("Xtiusd",. "XTIUSD")
+    ("Xtiusd", "XTIUSD")
 ]
 
 # ============================================================
