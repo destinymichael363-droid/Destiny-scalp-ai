@@ -11,6 +11,9 @@ GOLD_SYMBOL = "XAUUSD"
 
 WATCHLIST = [
     ("Bitcoin", "BTCUSD")
+    ("Xauusd",  "XAUUSD")
+    ("Eurusd",  "EURUSD")
+    ("Xtiusd",. "XTIUSD")
 ]
 
 # ============================================================
@@ -41,14 +44,10 @@ TF_MINUTES = {
     "4H": 240,
     "1H": 60,
     "15M": 15,
-    "5M": 5,
-    "1M": 1
 }
 
 INTERVAL_MAP = {
     "4H": {"interval": "4h"},
     "1H": {"interval": "1h"},
     "15M": {"interval": "15min"},
-    "5M": {"interval": "5min"},
-    "1M": {"interval": "1min"}
 }
