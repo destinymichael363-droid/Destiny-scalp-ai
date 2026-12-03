@@ -7,16 +7,18 @@ import pandas as pd
 
 from config import (
     SESSION_START_UTC, SESSION_END_UTC, USE_SESSION_FILTER,
-    RR_TARGET, SL_ATR_BUFFER
+    SL_ATR_BUFFER
 )
 
+# SETTINGS EXTRACTED FROM YOUR PINE SCRIPTS
 ATR_LENGTH = 14
-OB_LENGTH = 10
-BOS_SWEEP_LOOKBACK = 20
+VOLUME_PIVOT_LENGTH = 5
+SWEEP_LOOKBACK = 20
 RVOL_LENGTH = 20
 MIN_RVOL = 1.0
 DELTA_EMA_LENGTH = 8
 MIN_DELTA = 0.25
+RR_TARGET = 5.0 # 1:5 RR
 
 @dataclass
 class Zone:
@@ -24,6 +26,7 @@ class Zone:
     high: float
     kind: str
     direction: int
+    mitigated: bool = False
     @property
     def midpoint(self) -> float: return (self.low + self.high) / 2.0
 
@@ -71,31 +74,44 @@ def _find_pivots(df: pd.DataFrame, strength: int) -> tuple[list, list]:
         if l[i] == lw.min() and (lw == l[i]).sum() == 1: lows.append((i, float(l[i])))
     return highs, lows
 
+# =====================================================================
+# 1. 4H ZONES (Using your Volume Pivot + hl2 logic)
+# =====================================================================
 def detect_4h_zones(df_4h: pd.DataFrame) -> list[Zone]:
-    if len(df_4h) < OB_LENGTH + 5: return []
+    if len(df_4h) < VOLUME_PIVOT_LENGTH + 5: return []
     atr = _last_atr(df_4h)
     if atr <= 0: return []
     
-    highs, lows = _find_pivots(df_4h, OB_LENGTH)
+    # We find pivots based on VOLUME (like your Pine Script ta.pivothigh(volume, length, length))
+    highs, lows = _find_pivots(df_4h, VOLUME_PIVOT_LENGTH)
     zones = []
     
-    # 4H Bullish OB
+    # Bullish OB: hl2 (midpoint) to low
     if lows:
-        p_low = lows[-1][1]
-        zones.append(Zone(p_low, p_low + (atr * 0.5), "bullish_ob", 1))
-    # 4H Bearish OB
+        p_low_idx, p_low = lows[-1][1], lows[-1][0]
+        # Find the candle at the pivot index
+        pivot_bar = df_4h.iloc[p_low_idx]
+        hl2 = (pivot_bar["High"] + pivot_bar["Low"]) / 2.0
+        zones.append(Zone(pivot_bar["Low"], hl2, "bullish_ob", 1))
+        
+    # Bearish OB: high to hl2 (midpoint)
     if highs:
-        p_high = highs[-1][1]
-        zones.append(Zone(p_high - (atr * 0.5), p_high, "bearish_ob", -1))
+        p_high_idx, p_high = highs[-1][1], highs[-1][0]
+        pivot_bar = df_4h.iloc[p_high_idx]
+        hl2 = (pivot_bar["High"] + pivot_bar["Low"]) / 2.0
+        zones.append(Zone(hl2, pivot_bar["High"], "bearish_ob", -1))
         
     return zones
 
+# =====================================================================
+# 2. 15M SETUP (Sweep + Volume/Delta Filter + BOS)
+# =====================================================================
 def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
-    if len(df_15m) < BOS_SWEEP_LOOKBACK + 10: return None
+    if len(df_15m) < SWEEP_LOOKBACK + 10: return None
     atr_val = _last_atr(df_15m)
     if atr_val <= 0: return None
 
-    # Volume / Delta Proxy
+    # 1. Volume & Delta (From your Pine Script)
     raw_delta = (df_15m["Close"] - df_15m["Open"]) / (df_15m["High"] - df_15m["Low"]).replace(0, np.nan)
     delta_proxy = raw_delta.ewm(span=DELTA_EMA_LENGTH, adjust=False).mean().fillna(0)
     avg_vol = df_15m["Volume"].rolling(RVOL_LENGTH).mean()
@@ -104,13 +120,14 @@ def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
     current_rvol = float(rvol.iloc[-1])
     current_delta = float(delta_proxy.iloc[-1])
     
+    # Filter Check
     if current_rvol < MIN_RVOL: return None
     if direction == 1 and current_delta < MIN_DELTA: return None
     if direction == -1 and current_delta > -MIN_DELTA: return None
 
-    # Liquidity Sweep
-    prev_high = float(df_15m["High"].iloc[-BOS_SWEEP_LOOKBACK:-1].max())
-    prev_low = float(df_15m["Low"].iloc[-BOS_SWEEP_LOOKBACK:-1].min())
+    # 2. Liquidity Sweep (From your Pine Script)
+    prev_high = float(df_15m["High"].iloc[-SWEEP_LOOKBACK:-1].max())
+    prev_low = float(df_15m["Low"].iloc[-SWEEP_LOOKBACK:-1].min())
     last_close = float(df_15m["Close"].iloc[-1])
     last_high = float(df_15m["High"].iloc[-1])
     last_low = float(df_15m["Low"].iloc[-1])
@@ -123,7 +140,7 @@ def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
         
     if not sweep: return None
 
-    # BOS Detection
+    # 3. BOS Detection
     highs, lows = _find_pivots(df_15m, 5)
     bos_dir = 0
     if direction == 1:
@@ -135,19 +152,23 @@ def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
             
     if bos_dir == 0 or bos_dir != direction: return None
 
-    # Order Block (Find the last opposite candle)
+    # 4. Order Block Creation (Scanning for maxima/minima like your Pine Script)
     ob_low, ob_high = 0.0, 0.0
     ob_index = -1
+    
+    # Your Pine script looks for the minima/maxima starting from the sweep
     if direction == 1:
-        for i in range(len(df_15m)-1, len(df_15m)-BOS_SWEEP_LOOKBACK, -1):
-            if float(df_15m["Close"].iloc[i]) < float(df_15m["Open"].iloc[i]):
+        # For bullish, we find the lowest low (minima)
+        for i in range(len(df_15m)-1, len(df_15m)-SWEEP_LOOKBACK, -1):
+            if float(df_15m["Low"].iloc[i]) == df_15m["Low"].iloc[i-10:i].min():
                 ob_low = float(df_15m["Low"].iloc[i])
                 ob_high = float(df_15m["High"].iloc[i])
                 ob_index = i
                 break
     else:
-        for i in range(len(df_15m)-1, len(df_15m)-BOS_SWEEP_LOOKBACK, -1):
-            if float(df_15m["Close"].iloc[i]) > float(df_15m["Open"].iloc[i]):
+        # For bearish, we find the highest high (maxima)
+        for i in range(len(df_15m)-1, len(df_15m)-SWEEP_LOOKBACK, -1):
+            if float(df_15m["High"].iloc[i]) == df_15m["High"].iloc[i-10:i].max():
                 ob_low = float(df_15m["Low"].iloc[i])
                 ob_high = float(df_15m["High"].iloc[i])
                 ob_index = i
@@ -155,20 +176,17 @@ def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
                 
     if ob_low == 0.0 or ob_index == -1: return None
 
-    # MITIGATION CHECK (Price must have tapped at least 20% into the OB)
+    # 5. 20% Mitigation Check
     ob_range = ob_high - ob_low
     if ob_range <= 0: return None
     
-    # Check the bars AFTER the OB was formed to see if price tapped it
     mitigated = False
     for j in range(ob_index + 1, len(df_15m)):
         if direction == 1:
-            # For a bullish OB, price needs to drop into the OB from above
             if float(df_15m["Low"].iloc[j]) <= (ob_high - (ob_range * 0.20)):
                 mitigated = True
                 break
         else:
-            # For a bearish OB, price needs to rise into the OB from below
             if float(df_15m["High"].iloc[j]) >= (ob_low + (ob_range * 0.20)):
                 mitigated = True
                 break
@@ -183,6 +201,9 @@ def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
         "atr": atr_val
     }
 
+# =====================================================================
+# 3. MAIN ANALYSIS ENGINE
+# =====================================================================
 def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
     res = MarketAnalysis(symbol, frames)
     
@@ -198,24 +219,23 @@ def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
         res.reason = "outside session"
         return res
 
-    # 1. Identify 4H Zones
+    # 1. 4H Bias
     zones_4h = detect_4h_zones(df_4h)
     if not zones_4h:
         res.reason = "no 4H zones"
         return res
         
-    # Determine Bias based on closest 4H zone
     current_price = float(df_15m["Close"].iloc[-1])
     closest_zone = min(zones_4h, key=lambda z: min(abs(current_price - z.low), abs(current_price - z.high)))
     res.bias_4h = closest_zone.direction
     
-    # 2. Look for 15M Setup (Sweep, BOS, OB, Mitigation)
+    # 2. 15M Setup
     res.setup_15m = detect_15m_setup(df_15m, res.bias_4h)
     if not res.setup_15m:
         res.reason = "no 15M setup (sweep/BOS/OB/Mitigation)"
         return res
 
-    # 3. Generate Signal with 1:5 RR
+    # 3. Generate Signal
     sl_dist = res.setup_15m["atr"] * SL_ATR_BUFFER
     if res.bias_4h == 1:
         sl = res.setup_15m["ob_low"] - sl_dist
@@ -235,7 +255,7 @@ def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
         stop_loss=round(sl, 5), 
         take_profit=round(tp, 5), 
         rr_ratio=RR_TARGET,
-        reason="4H AOI + 15M Sweep/BOS/OB/Mitigation",
+        reason="4H OB + 15M Sweep/BOS/OB/Mitigation",
         bar_time=str(df_15m.index[-1]),
         htf_bias="BULLISH" if res.bias_4h == 1 else "BEARISH", 
         location=loc, 
