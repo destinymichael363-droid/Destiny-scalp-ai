@@ -6,10 +6,11 @@ import requests
 import pandas as pd
 import yfinance as yf
 
-from config import OHLCV, TF_MINUTES, INTERVAL_MAP
+from config import OHLCV, TF_MINUTES
 
 log = logging.getLogger("scalp_data")
 
+# ONLY USING 4H, 1H, AND 15M NOW
 SUPPORTED_TIMEFRAMES = ("4H", "1H", "15M")
 
 BINANCE_INTERVAL_MAP = {"4H": "4h", "1H": "1h", "15M": "15m"}
@@ -65,6 +66,42 @@ def _drop_forming_bar(df: pd.DataFrame, bar_minutes: int) -> pd.DataFrame:
         return df.iloc[:-1]
     return df
 
+def _fetch_twelvedata(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+    api_key = (os.getenv("TWELVE_DATA_API_KEY") or "").strip()
+    if not api_key:
+        raise ValueError("Twelve Data API key missing")
+        
+    interval = TF_MINUTES.get(timeframe)
+    # Map our TF to TwelveData interval string
+    td_interval = {"15M": "15min", "1H": "1h", "4H": "4h"}.get(timeframe)
+    
+    url = "https://api.twelvedata.com/time_series"
+    params = {
+        "symbol": symbol,
+        "interval": td_interval,
+        "outputsize": min(limit, 5000),
+        "apikey": api_key,
+        "format": "JSON"
+    }
+    
+    resp = requests.get(url, params=params, timeout=15)
+    data = resp.json()
+    if data.get("status") == "error" or "values" not in data:
+        raise RuntimeError(f"TwelveData error: {data.get('message', 'Unknown')}")
+        
+    rows = []
+    for v in data["values"]:
+        rows.append({
+            "Datetime": v["datetime"],
+            "Open": float(v["open"]),
+            "High": float(v["high"]),
+            "Low": float(v["low"]),
+            "Close": float(v["close"]),
+            "Volume": float(v.get("volume", 0))
+        })
+    df = pd.DataFrame(rows).set_index("Datetime")
+    return _clean_ohlcv(df)
+
 def _fetch_binance_btc(timeframe: str, limit: int) -> pd.DataFrame:
     interval = BINANCE_INTERVAL_MAP[timeframe]
     url = "https://data-api.binance.vision/api/v3/klines"
@@ -89,20 +126,26 @@ def fetch_ohlcv(symbol, timeframe, *, closed_only=True, tail=None):
     limit = 2000
     df = None
     
-    # --- OPTION 4: SKIP TWELVE DATA, GO STRAIGHT TO FREE SOURCES ---
+    # 1. TRY TWELVE DATA FIRST
     try:
-        if "BTC" in symbol or "ETH" in symbol:
-            df = _fetch_binance_btc(timeframe, limit)
-        else:
-            ticker = "GC=F" if "XAU" in symbol else symbol
-            df = _fetch_yfinance(ticker, timeframe, limit)
+        df = _fetch_twelvedata(symbol, timeframe, limit)
     except Exception as e:
-        log.error(f"Free source failed for {symbol} {timeframe}: {e}")
-        return _empty()
+        log.warning(f"TwelveData failed for {symbol} {timeframe}: {e}. Using fallback.")
+        
+    # 2. FALLBACKS
+    if df is None or df.empty:
+        try:
+            if "BTC" in symbol:
+                df = _fetch_binance_btc(timeframe, limit)
+            else:
+                ticker = "GC=F" if "XAU" in symbol else symbol
+                df = _fetch_yfinance(ticker, timeframe, limit)
+        except Exception as e:
+            log.error(f"Fallback failed: {e}")
+            return _empty()
 
     if closed_only:
         df = _drop_forming_bar(df, TF_MINUTES.get(timeframe, 0))
-        
     if tail:
         df = df.tail(int(tail))
     return df
