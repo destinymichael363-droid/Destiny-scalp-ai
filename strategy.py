@@ -88,7 +88,8 @@ def detect_4h_zones(df_4h: pd.DataFrame) -> list[Zone]:
     
     # Bullish OB: hl2 (midpoint) to CLOSE
     if lows:
-        p_low_idx, p_low = lows[-1][1], lows[-1][0]
+        # FIXED: Index is [0], Price is [1]
+        p_low_idx, p_low = lows[-1][0], lows[-1][1]
         pivot_bar = df_4h.iloc[p_low_idx]
         # USE CLOSE INSTEAD OF LOW
         pivot_close = float(pivot_bar["Close"])
@@ -97,7 +98,8 @@ def detect_4h_zones(df_4h: pd.DataFrame) -> list[Zone]:
         
     # Bearish OB: CLOSE to hl2 (midpoint)
     if highs:
-        p_high_idx, p_high = highs[-1][1], highs[-1][0]
+        # FIXED: Index is [0], Price is [1]
+        p_high_idx, p_high = highs[-1][0], highs[-1][1]
         pivot_bar = df_4h.iloc[p_high_idx]
         # USE CLOSE INSTEAD OF HIGH
         pivot_close = float(pivot_bar["Close"])
