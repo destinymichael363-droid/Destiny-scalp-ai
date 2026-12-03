@@ -10,10 +10,10 @@ DATA_SOURCE_NAME = "Binance/Yahoo (Free)"
 GOLD_SYMBOL = "XAUUSD"
 
 WATCHLIST = [
-    ("Bitcoin", "BTCUSD"),
-    ("Xauusd",  "XAUUSD"),
-    ("Eurusd",  "EURUSD"),
-    ("Xtiusd",  "XTIUSD")
+    ("Bitcoin", "BTC/USD"),
+    ("Xauusd",  "XAU/USD"),
+    ("Eurusd",  "EUR/USD"),
+    ("Xtiusd",  "WTI/USD")
 ]
 
 # ============================================================
