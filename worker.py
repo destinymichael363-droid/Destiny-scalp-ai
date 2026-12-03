@@ -162,19 +162,30 @@ def scan_once() -> dict:
     price_bars = {}
     traders = discover_traders()
 
+    # --- BATCH FETCH ALL DATA AT ONCE ---
+    from data_loader import fetch_all_timeframes_batch
+    try:
+        batch_frames = fetch_all_timeframes_batch()
+    except Exception as e:
+        log.error(f"Batch fetch completely failed: {e}")
+        batch_frames = {}
+    # ------------------------------------
+
     for name, symbol in WATCHLIST:
         try:
-            log.info("[%s] fetching...", symbol)
-            frames = fetch_all_timeframes(symbol)
+            log.info("[%s] processing...", symbol)
+            # Use the pre-fetched frames
+            frames = batch_frames.get(symbol, {})
+            
             missing = [tf for tf, df in frames.items() if df.empty]
             
             if missing:
                 warnings.append(f"{name}: missing {', '.join(missing)}")
                 continue
                 
-            price_bars[symbol] = frames["15M"] # Use 15M for monitor 
+            price_bars[symbol] = frames["15M"] # 15M for monitoring
             analysis = analyze_market(symbol, frames)
-            scanned.append(f"{symbol} @ {frames['5M'].index[-1]} | {analysis.reason}")
+            scanned.append(f"{symbol} @ {frames['15M'].index[-1]} | {analysis.reason}")
             
             if analysis.signal:
                 status = auto_execute(analysis.signal, traders, state)
@@ -186,7 +197,7 @@ def scan_once() -> dict:
                 })
                 log.info("[%s] SIGNAL %s | %s", symbol, analysis.signal.direction, status)
             else:
-                if analysis.reason not in ("outside session", "1H neutral", "no 15M/5M sweep at S/R"):
+                if analysis.reason not in ("outside session", "1H neutral", "no 15M setup (sweep/BOS/OB/Mitigation)"):
                     warnings.append(f"{name}: {analysis.reason}")
                     
         except Exception as e:
