@@ -16,6 +16,8 @@ WATCHLIST = [
     ("Xtiusd",  "WTI/USD")
 ]
 
+POLL_INTERVAL_SEC = 300  # Run every 5 minutes to save daily API credits
+
 # ============================================================
 # STRATEGY SETTINGS
 # ============================================================
