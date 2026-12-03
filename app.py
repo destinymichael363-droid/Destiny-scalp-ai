@@ -37,14 +37,12 @@ except Exception as e:
 # ============================================================
 st.set_page_config(page_title=APP_NAME, page_icon="⚡", layout="wide")
 
-# Remove Streamlit branding safely
 hide_streamlit_branding = """
 <style>
 #MainMenu {visibility: hidden;}
 .stDeployButton {display: none;}
 [data-testid="stToolbar"] {visibility: hidden;}
 footer {visibility: hidden;}
-.block-container {padding-top: 1rem !important;}
 </style>
 """
 st.markdown(hide_streamlit_branding, unsafe_allow_html=True)
