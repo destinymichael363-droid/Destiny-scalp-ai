@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import numpy as np
 import pandas as pd
+import requests
+import os
 
 from config import (
     SESSION_START_UTC, SESSION_END_UTC, USE_SESSION_FILTER,
@@ -109,7 +111,7 @@ def detect_premium_discount(df: pd.DataFrame) -> dict:
     return {"low": l, "mid": (h+l)/2.0, "high": h}
 
 # =====================================================================
-# 2. LIQUIDITY SWEEP (Returns the index of the sweep bar)
+# 2. LIQUIDITY SWEEP
 # =====================================================================
 def detect_liquidity_sweep(df: pd.DataFrame, sr_zones: list[Zone], direction: int) -> int | None:
     if len(df) < 5 or not sr_zones: return None
@@ -117,7 +119,6 @@ def detect_liquidity_sweep(df: pd.DataFrame, sr_zones: list[Zone], direction: in
     last_high = float(df["High"].iloc[-1])
     last_low = float(df["Low"].iloc[-1])
     
-    # Check if the current candle is touching a zone
     in_zone = any((last_low <= z.high and last_high >= z.low) for z in sr_zones)
     if not in_zone: return None
 
@@ -133,7 +134,7 @@ def detect_liquidity_sweep(df: pd.DataFrame, sr_zones: list[Zone], direction: in
     return None
 
 # =====================================================================
-# 3. 1M BOS + OB + FVG OVERLAP (Only 1st or 2nd after sweep)
+# 3. 1M BOS + OB + FVG OVERLAP (1st or 2nd only)
 # =====================================================================
 def find_1m_ob_fvg_overlap(df_1m: pd.DataFrame, direction: int, last_sweep_bar: int) -> dict | None:
     if len(df_1m) < OB_LOOKBACK + 10: return None
@@ -143,14 +144,12 @@ def find_1m_ob_fvg_overlap(df_1m: pd.DataFrame, direction: int, last_sweep_bar: 
     avg_vol = df_1m["Volume"].rolling(VOLUME_LENGTH).mean()
     highs, lows = _find_pivots(df_1m, 3)
     
-    # We only look at candles AFTER the liquidity sweep
     scan_start = max(last_sweep_bar + 1, len(df_1m) - OB_LOOKBACK)
     
     fvg_count = 0
     last_valid_ob_fvg = None
     
     for i in range(scan_start, len(df_1m) - 2):
-        # 1. BOS Detection
         close = float(df_1m["Close"].iloc[i])
         prev_close = float(df_1m["Close"].iloc[i-1])
         
@@ -162,7 +161,6 @@ def find_1m_ob_fvg_overlap(df_1m: pd.DataFrame, direction: int, last_sweep_bar: 
             
         if bos_dir == 0 or bos_dir != direction: continue
 
-        # 2. Displacement Check
         o, h, l, c = float(df_1m["Open"].iloc[i]), float(df_1m["High"].iloc[i]), float(df_1m["Low"].iloc[i]), float(df_1m["Close"].iloc[i])
         candle_range = h - l
         if candle_range == 0: continue
@@ -172,7 +170,6 @@ def find_1m_ob_fvg_overlap(df_1m: pd.DataFrame, direction: int, last_sweep_bar: 
         if bos_dir == 1 and (c - l) / candle_range < MIN_CLOSE_LOCATION: continue
         if bos_dir == -1 and (h - c) / candle_range < MIN_CLOSE_LOCATION: continue
 
-        # 3. Find OB
         ob = None
         for j in range(i-1, max(i-OB_LOOKBACK, -1), -1):
             co, cc, ch, cl = float(df_1m["Open"].iloc[j]), float(df_1m["Close"].iloc[j]), float(df_1m["High"].iloc[j]), float(df_1m["Low"].iloc[j])
@@ -181,7 +178,6 @@ def find_1m_ob_fvg_overlap(df_1m: pd.DataFrame, direction: int, last_sweep_bar: 
                 if bos_dir == -1 and cc > co: ob = (cl, ch); break
         if not ob: continue
 
-        # 4. Find FVG
         fvg = None
         if i >= 2:
             c3_high, c3_low = float(df_1m["High"].iloc[i-2]), float(df_1m["Low"].iloc[i-2])
@@ -189,21 +185,17 @@ def find_1m_ob_fvg_overlap(df_1m: pd.DataFrame, direction: int, last_sweep_bar: 
             if bos_dir == -1 and c3_low > h and (c3_low - h) >= atr_val * MIN_FVG_ATR: fvg = (h, c3_low)
         if not fvg: continue
 
-        # 5. Check Overlap
         overlap_low = max(ob[0], fvg[0])
         overlap_high = min(ob[1], fvg[1])
         if overlap_low >= overlap_high: continue
 
-        # 6. Volume Filter
         if USE_VOLUME_FILTER:
             current_vol = float(df_1m["Volume"].iloc[i])
             avg = float(avg_vol.iloc[i]) if not avg_vol.empty else 0
             if avg > 0 and current_vol < (avg * MIN_FVG_VOLUME_RATIO): continue
 
-        # Valid OB/FVG found
         fvg_count += 1
         
-        # RULE: Only take 1st or 2nd FVG after sweep
         if fvg_count <= 2:
             last_valid_ob_fvg = {
                 "direction": bos_dir, 
@@ -214,13 +206,12 @@ def find_1m_ob_fvg_overlap(df_1m: pd.DataFrame, direction: int, last_sweep_bar: 
                 "fvg_number": fvg_count
             }
         else:
-            # If we hit a 3rd FVG, the move is exhausted. Stop.
             return None
 
     return last_valid_ob_fvg
 
 # =====================================================================
-# 4. 15M OPPOSING ZONE CONFLICT FILTER
+# 4. 15M OPPOSING ZONE FILTER
 # =====================================================================
 def detect_opposing_zone(df_15m: pd.DataFrame, direction: int) -> bool:
     if len(df_15m) < 20: return False
@@ -245,7 +236,49 @@ def detect_opposing_zone(df_15m: pd.DataFrame, direction: int) -> bool:
     return False
 
 # =====================================================================
-# 5. MAIN ANALYSIS ENGINE
+# 5. FUNDAMENTAL NEWS FILTER
+# =====================================================================
+def is_high_impact_news_imminent(minutes_before=45, minutes_after=45):
+    """
+    Checks if there is a high-impact USD or Crypto economic event
+    within the specified time window.
+    """
+    api_key = os.getenv("ECON_API_KEY")
+    if not api_key:
+        return False # If no key, don't block trades
+
+    now = datetime.now(timezone.utc)
+    
+    url = "https://api-v4.fcsapi.com/forex/economy_cal"
+    params = {
+        "access_key": api_key,
+        "importance": "2",  # High impact only
+        "currency": "USD",
+        "from": now.strftime("%Y-%m-%d"),
+        "to": (now + timedelta(days=1)).strftime("%Y-%m-%d")
+    }
+    
+    try:
+        resp = requests.get(url, params=params, timeout=10)
+        data = resp.json()
+        if not data.get("status"):
+            return False
+            
+        for event in data.get("response", []):
+            event_time = pd.to_datetime(event["date"]).tz_localize("UTC")
+            
+            if (event_time - timedelta(minutes=minutes_before)) <= now <= (event_time + timedelta(minutes=minutes_after)):
+                print(f"BLOCKED: High impact news imminent: {event['title']} at {event_time}")
+                return True
+                
+    except Exception as e:
+        print(f"News check failed: {e}")
+        return False
+        
+    return False
+
+# =====================================================================
+# 6. MAIN ANALYSIS ENGINE
 # =====================================================================
 def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
     res = MarketAnalysis(symbol, frames)
@@ -265,6 +298,12 @@ def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
         res.reason = "outside session"
         return res
 
+    # --- FUNDAMENTAL FILTER ---
+    if is_high_impact_news_imminent():
+        res.reason = "High impact news imminent"
+        return res
+    # --------------------------
+
     # 1. HTF Bias
     res.bias_1h = detect_dominant_trend(df_1h)
     if res.bias_1h == 0: 
@@ -279,24 +318,24 @@ def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
     # 3. Premium/Discount
     res.premium_discount = detect_premium_discount(df_1h)
     
-    # 4. 1M Liquidity Sweep (Can be at 5M or Major Level)
+    # 4. 1M Sweep
     sweep_bar = detect_liquidity_sweep(df_1m, all_zones, res.bias_1h)
     if sweep_bar is None:
         res.reason = "no 1M liquidity sweep"
         return res
         
-    # 5. 1M OB/FVG Entry (1st or 2nd only)
+    # 5. 1M Entry (1st or 2nd FVG)
     res.setup_1m = find_1m_ob_fvg_overlap(df_1m, res.bias_1h, sweep_bar)
     if not res.setup_1m:
         res.reason = "no 1M OB+FVG overlap (or 3rd FVG reached)"
         return res
         
-    # 6. HTF Conflict Filter (15M opposing zone)
+    # 6. 15M Opposing Filter
     if detect_opposing_zone(df_15m, res.bias_1h):
         res.reason = "conflicting 15M opposing zone"
         return res
         
-    # 7. 5M Conflict Check (Wait for break)
+    # 7. 5M Conflict Filter
     current_price = float(df_1m["Close"].iloc[-1])
     tp_price = current_price + (current_price - res.setup_1m["overlap_low"]) * RR_TARGET if res.bias_1h == 1 else current_price - (res.setup_1m["overlap_high"] - current_price) * RR_TARGET
     
@@ -308,7 +347,7 @@ def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
             res.reason = "conflicting 5M support blocking short"
             return res
 
-    # Final Premium/Discount Check
+    # 8. Premium/Discount Check
     mid = res.premium_discount.get("mid", current_price)
     if res.bias_1h == 1 and current_price > mid:
         res.reason = "long not in discount"
