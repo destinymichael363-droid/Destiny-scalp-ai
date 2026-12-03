@@ -172,7 +172,7 @@ def scan_once() -> dict:
                 warnings.append(f"{name}: missing {', '.join(missing)}")
                 continue
                 
-            price_bars[symbol] = frames["5M"] 
+            price_bars[symbol] = frames["15M"] # Use 15M for monitor 
             analysis = analyze_market(symbol, frames)
             scanned.append(f"{symbol} @ {frames['5M'].index[-1]} | {analysis.reason}")
             
