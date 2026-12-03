@@ -10,17 +10,17 @@ DATA_SOURCE_NAME = "Binance/Yahoo (Free)"
 GOLD_SYMBOL = "XAUUSD"
 
 WATCHLIST = [
-    ("Bitcoin", "BTCUSD")
-    ("Xauusd",  "XAUUSD")
-    ("Eurusd",  "EURUSD")
-    ("Xtiusd", "XTIUSD")
+    ("Bitcoin", "BTCUSD"),
+    ("Xauusd",  "XAUUSD"),
+    ("Eurusd",  "EURUSD"),
+    ("Xtiusd",  "XTIUSD")
 ]
 
 # ============================================================
 # STRATEGY SETTINGS
 # ============================================================
 DEFAULT_RISK_PCT = 1.0  
-RR_TARGET = 2.0         
+RR_TARGET = 5.0         # <--- UPDATED TO 1:5 AS REQUESTED
 SL_ATR_BUFFER = 0.5     
 
 USE_SESSION_FILTER = True
@@ -43,11 +43,11 @@ OHLCV = ["Open", "High", "Low", "Close", "Volume"]
 TF_MINUTES = {
     "4H": 240,
     "1H": 60,
-    "15M": 15,
+    "15M": 15
 }
 
 INTERVAL_MAP = {
     "4H": {"interval": "4h"},
     "1H": {"interval": "1h"},
-    "15M": {"interval": "15min"},
+    "15M": {"interval": "15min"}
 }
