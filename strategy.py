@@ -1,18 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
-import requests
-import os
 
 from config import (
     SESSION_START_UTC, SESSION_END_UTC, USE_SESSION_FILTER,
-    SL_ATR_BUFFER
+    RR_TARGET, SL_ATR_BUFFER
 )
 
-# HARDCODED SETTINGS FROM YOUR PINE SCRIPTS
 ATR_LENGTH = 14
 OB_LENGTH = 10
 BOS_SWEEP_LOOKBACK = 20
@@ -20,9 +17,6 @@ RVOL_LENGTH = 20
 MIN_RVOL = 1.0
 DELTA_EMA_LENGTH = 8
 MIN_DELTA = 0.25
-
-# YOUR NEW RR TARGET (1:5)
-RR_TARGET = 5.0 
 
 @dataclass
 class Zone:
@@ -77,9 +71,6 @@ def _find_pivots(df: pd.DataFrame, strength: int) -> tuple[list, list]:
         if l[i] == lw.min() and (lw == l[i]).sum() == 1: lows.append((i, float(l[i])))
     return highs, lows
 
-# =====================================================================
-# 1. 4H MAJOR ZONES (Order Block Detector)
-# =====================================================================
 def detect_4h_zones(df_4h: pd.DataFrame) -> list[Zone]:
     if len(df_4h) < OB_LENGTH + 5: return []
     atr = _last_atr(df_4h)
@@ -88,26 +79,23 @@ def detect_4h_zones(df_4h: pd.DataFrame) -> list[Zone]:
     highs, lows = _find_pivots(df_4h, OB_LENGTH)
     zones = []
     
-    # Bullish OB (Low of the swing)
+    # 4H Bullish OB
     if lows:
         p_low = lows[-1][1]
         zones.append(Zone(p_low, p_low + (atr * 0.5), "bullish_ob", 1))
-    # Bearish OB (High of the swing)
+    # 4H Bearish OB
     if highs:
         p_high = highs[-1][1]
         zones.append(Zone(p_high - (atr * 0.5), p_high, "bearish_ob", -1))
         
     return zones
 
-# =====================================================================
-# 2. 15M BOS, SWEEP, AND OB DETECTION
-# =====================================================================
 def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
     if len(df_15m) < BOS_SWEEP_LOOKBACK + 10: return None
     atr_val = _last_atr(df_15m)
     if atr_val <= 0: return None
 
-    # 1. Volume / Delta Proxy
+    # Volume / Delta Proxy
     raw_delta = (df_15m["Close"] - df_15m["Open"]) / (df_15m["High"] - df_15m["Low"]).replace(0, np.nan)
     delta_proxy = raw_delta.ewm(span=DELTA_EMA_LENGTH, adjust=False).mean().fillna(0)
     avg_vol = df_15m["Volume"].rolling(RVOL_LENGTH).mean()
@@ -120,7 +108,7 @@ def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
     if direction == 1 and current_delta < MIN_DELTA: return None
     if direction == -1 and current_delta > -MIN_DELTA: return None
 
-    # 2. Liquidity Sweep (Pine Script logic)
+    # Liquidity Sweep
     prev_high = float(df_15m["High"].iloc[-BOS_SWEEP_LOOKBACK:-1].max())
     prev_low = float(df_15m["Low"].iloc[-BOS_SWEEP_LOOKBACK:-1].min())
     last_close = float(df_15m["Close"].iloc[-1])
@@ -135,7 +123,7 @@ def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
         
     if not sweep: return None
 
-    # 3. BOS Detection
+    # BOS Detection
     highs, lows = _find_pivots(df_15m, 5)
     bos_dir = 0
     if direction == 1:
@@ -147,22 +135,45 @@ def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
             
     if bos_dir == 0 or bos_dir != direction: return None
 
-    # 4. Order Block (The last opposite candle before the BOS)
+    # Order Block (Find the last opposite candle)
     ob_low, ob_high = 0.0, 0.0
+    ob_index = -1
     if direction == 1:
         for i in range(len(df_15m)-1, len(df_15m)-BOS_SWEEP_LOOKBACK, -1):
-            if float(df_15m["Close"].iloc[i]) < float(df_15m["Open"].iloc[i]): # Bearish candle
+            if float(df_15m["Close"].iloc[i]) < float(df_15m["Open"].iloc[i]):
                 ob_low = float(df_15m["Low"].iloc[i])
                 ob_high = float(df_15m["High"].iloc[i])
+                ob_index = i
                 break
     else:
         for i in range(len(df_15m)-1, len(df_15m)-BOS_SWEEP_LOOKBACK, -1):
-            if float(df_15m["Close"].iloc[i]) > float(df_15m["Open"].iloc[i]): # Bullish candle
+            if float(df_15m["Close"].iloc[i]) > float(df_15m["Open"].iloc[i]):
                 ob_low = float(df_15m["Low"].iloc[i])
                 ob_high = float(df_15m["High"].iloc[i])
+                ob_index = i
                 break
                 
-    if ob_low == 0.0: return None
+    if ob_low == 0.0 or ob_index == -1: return None
+
+    # MITIGATION CHECK (Price must have tapped at least 20% into the OB)
+    ob_range = ob_high - ob_low
+    if ob_range <= 0: return None
+    
+    # Check the bars AFTER the OB was formed to see if price tapped it
+    mitigated = False
+    for j in range(ob_index + 1, len(df_15m)):
+        if direction == 1:
+            # For a bullish OB, price needs to drop into the OB from above
+            if float(df_15m["Low"].iloc[j]) <= (ob_high - (ob_range * 0.20)):
+                mitigated = True
+                break
+        else:
+            # For a bearish OB, price needs to rise into the OB from below
+            if float(df_15m["High"].iloc[j]) >= (ob_low + (ob_range * 0.20)):
+                mitigated = True
+                break
+                
+    if not mitigated: return None
 
     return {
         "direction": bos_dir,
@@ -172,17 +183,13 @@ def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
         "atr": atr_val
     }
 
-# =====================================================================
-# 3. MAIN ANALYSIS ENGINE
-# =====================================================================
 def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
     res = MarketAnalysis(symbol, frames)
     
     df_4h = frames.get("4H")
-    df_1h = frames.get("1H")
     df_15m = frames.get("15M")
     
-    if any(df is None or df.empty for df in (df_4h, df_1h, df_15m)):
+    if any(df is None or df.empty for df in (df_4h, df_15m)):
         res.reason = "missing data"
         return res
         
@@ -191,22 +198,21 @@ def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
         res.reason = "outside session"
         return res
 
-    # 1. Identify 4H Zones and 1H Bias
+    # 1. Identify 4H Zones
     zones_4h = detect_4h_zones(df_4h)
     if not zones_4h:
         res.reason = "no 4H zones"
         return res
         
-    # Determine HTF Bias from the 4H zones
-    # If price is closer to a bearish OB, we look for shorts. If closer to bullish, longs.
+    # Determine Bias based on closest 4H zone
     current_price = float(df_15m["Close"].iloc[-1])
     closest_zone = min(zones_4h, key=lambda z: min(abs(current_price - z.low), abs(current_price - z.high)))
     res.bias_4h = closest_zone.direction
     
-    # 2. Look for 15M Setup in the direction of the 4H zone
+    # 2. Look for 15M Setup (Sweep, BOS, OB, Mitigation)
     res.setup_15m = detect_15m_setup(df_15m, res.bias_4h)
     if not res.setup_15m:
-        res.reason = "no 15M sweep/BOS/OB setup"
+        res.reason = "no 15M setup (sweep/BOS/OB/Mitigation)"
         return res
 
     # 3. Generate Signal with 1:5 RR
@@ -229,12 +235,12 @@ def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
         stop_loss=round(sl, 5), 
         take_profit=round(tp, 5), 
         rr_ratio=RR_TARGET,
-        reason="4H OB + 15M Sweep/BOS/OB",
+        reason="4H AOI + 15M Sweep/BOS/OB/Mitigation",
         bar_time=str(df_15m.index[-1]),
         htf_bias="BULLISH" if res.bias_4h == 1 else "BEARISH", 
         location=loc, 
         sweep="15M SWEEP", 
-        setup="15M OB + BOS"
+        setup="15M OB (20% Mitigated)"
     )
     res.reason = "VALID"
     return res
