@@ -10,15 +10,15 @@ from config import (
     SL_ATR_BUFFER
 )
 
-# SETTINGS EXTRACTED FROM YOUR PINE SCRIPTS
+# --- YOUR EXACT PINE SCRIPT SETTINGS ---
 ATR_LENGTH = 14
-VOLUME_PIVOT_LENGTH = 5
-SWEEP_LOOKBACK = 20
+VOLUME_PIVOT_LENGTH = 6    # <--- Changed to 6
+SWEEP_LOOKBACK = 16        # <--- Changed to 16
 RVOL_LENGTH = 20
 MIN_RVOL = 1.0
 DELTA_EMA_LENGTH = 8
 MIN_DELTA = 0.25
-RR_TARGET = 5.0 # 1:5 RR
+RR_TARGET = 5.0            # 1:5 RR
 
 @dataclass
 class Zone:
@@ -75,7 +75,7 @@ def _find_pivots(df: pd.DataFrame, strength: int) -> tuple[list, list]:
     return highs, lows
 
 # =====================================================================
-# 1. 4H ZONES (Using your Volume Pivot + hl2 logic)
+# 1. 4H ZONES (Using Volume Pivot 6 and CLOSE price)
 # =====================================================================
 def detect_4h_zones(df_4h: pd.DataFrame) -> list[Zone]:
     if len(df_4h) < VOLUME_PIVOT_LENGTH + 5: return []
@@ -86,25 +86,28 @@ def detect_4h_zones(df_4h: pd.DataFrame) -> list[Zone]:
     highs, lows = _find_pivots(df_4h, VOLUME_PIVOT_LENGTH)
     zones = []
     
-    # Bullish OB: hl2 (midpoint) to low
+    # Bullish OB: hl2 (midpoint) to CLOSE
     if lows:
         p_low_idx, p_low = lows[-1][1], lows[-1][0]
-        # Find the candle at the pivot index
         pivot_bar = df_4h.iloc[p_low_idx]
+        # USE CLOSE INSTEAD OF LOW
+        pivot_close = float(pivot_bar["Close"])
         hl2 = (pivot_bar["High"] + pivot_bar["Low"]) / 2.0
-        zones.append(Zone(pivot_bar["Low"], hl2, "bullish_ob", 1))
+        zones.append(Zone(pivot_close, hl2, "bullish_ob", 1))
         
-    # Bearish OB: high to hl2 (midpoint)
+    # Bearish OB: CLOSE to hl2 (midpoint)
     if highs:
         p_high_idx, p_high = highs[-1][1], highs[-1][0]
         pivot_bar = df_4h.iloc[p_high_idx]
+        # USE CLOSE INSTEAD OF HIGH
+        pivot_close = float(pivot_bar["Close"])
         hl2 = (pivot_bar["High"] + pivot_bar["Low"]) / 2.0
-        zones.append(Zone(hl2, pivot_bar["High"], "bearish_ob", -1))
+        zones.append(Zone(hl2, pivot_close, "bearish_ob", -1))
         
     return zones
 
 # =====================================================================
-# 2. 15M SETUP (Sweep + Volume/Delta Filter + BOS)
+# 2. 15M SETUP (Sweep 16 + Volume/Delta Filter + BOS)
 # =====================================================================
 def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
     if len(df_15m) < SWEEP_LOOKBACK + 10: return None
@@ -125,7 +128,7 @@ def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
     if direction == 1 and current_delta < MIN_DELTA: return None
     if direction == -1 and current_delta > -MIN_DELTA: return None
 
-    # 2. Liquidity Sweep (From your Pine Script)
+    # 2. Liquidity Sweep (Using SWEEP_LOOKBACK = 16)
     prev_high = float(df_15m["High"].iloc[-SWEEP_LOOKBACK:-1].max())
     prev_low = float(df_15m["Low"].iloc[-SWEEP_LOOKBACK:-1].min())
     last_close = float(df_15m["Close"].iloc[-1])
@@ -152,13 +155,12 @@ def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
             
     if bos_dir == 0 or bos_dir != direction: return None
 
-    # 4. Order Block Creation (Scanning for maxima/minima like your Pine Script)
+    # 4. Order Block Creation (Scanning for minima/maxima)
     ob_low, ob_high = 0.0, 0.0
     ob_index = -1
     
-    # Your Pine script looks for the minima/maxima starting from the sweep
     if direction == 1:
-        # For bullish, we find the lowest low (minima)
+        # For bullish, find the lowest low (minima)
         for i in range(len(df_15m)-1, len(df_15m)-SWEEP_LOOKBACK, -1):
             if float(df_15m["Low"].iloc[i]) == df_15m["Low"].iloc[i-10:i].min():
                 ob_low = float(df_15m["Low"].iloc[i])
@@ -166,7 +168,7 @@ def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
                 ob_index = i
                 break
     else:
-        # For bearish, we find the highest high (maxima)
+        # For bearish, find the highest high (maxima)
         for i in range(len(df_15m)-1, len(df_15m)-SWEEP_LOOKBACK, -1):
             if float(df_15m["High"].iloc[i]) == df_15m["High"].iloc[i-10:i].max():
                 ob_low = float(df_15m["Low"].iloc[i])
