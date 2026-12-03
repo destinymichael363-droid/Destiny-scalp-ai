@@ -42,22 +42,7 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# --- SAFELY REMOVE STREAMLIT BRANDING (KEEPS SIDEBAR TOGGLE) ---
-hide_streamlit_branding = """
-<style>
-/* Hides the top right menu and Deploy button */
-#MainMenu {visibility: hidden;}
-.stDeployButton {display: none;}
-[data-testid="stToolbar"] {visibility: hidden;}
 
-/* Hides the footer */
-footer {visibility: hidden;}
-
-/* Removes the empty space at the top */
-.block-container {padding-top: 1rem !important;}
-</style>
-"""
-st.markdown(hide_streamlit_branding, unsafe_allow_html=True)
 
 @st.cache_data(ttl=60, show_spinner=False)
 def _cached_tf(symbol: str) -> dict[str, pd.DataFrame]:
