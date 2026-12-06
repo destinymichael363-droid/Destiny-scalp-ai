@@ -41,7 +41,7 @@ st.set_page_config(
     layout="wide", 
     initial_sidebar_state="expanded"
 )
-
+st.markdown('<link rel="manifest" href="manifest.json">', unsafe_allow_html=True)
 
 
 @st.cache_data(ttl=60, show_spinner=False)
