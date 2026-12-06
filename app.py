@@ -42,7 +42,14 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 st.markdown('<link rel="manifest" href="manifest.json">', unsafe_allow_html=True)
-
+# Hide Streamlit default branding (Safe Version)
+hide_st_style = """
+            <style>
+            #MainMenu {visibility: hidden;}
+            footer {visibility: hidden;}
+            </style>
+            """
+st.markdown(hide_st_style, unsafe_allow_html=True)
 
 @st.cache_data(ttl=60, show_spinner=False)
 def _cached_tf(symbol: str) -> dict[str, pd.DataFrame]:
