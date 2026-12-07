@@ -53,7 +53,24 @@ for k, v in DEFAULTS.items():
 
 PAGES = ["Dashboard", "Chart", "Account", "Signals", "Settings"]
 current = st.session_state.page if st.session_state.page in PAGES else "Dashboard"
+import streamlit as st
+import time
 
+# ... (your page config and manifest code) ...
+
+# --- AUTO REFRESH LOGIC ---
+# Create an empty placeholder
+placeholder = st.empty()
+
+# Check if 60 seconds have passed since the last refresh
+if "last_refresh" not in st.session_state:
+    st.session_state.last_refresh = time.time()
+
+# If 60 seconds have passed, trigger a rerun
+if time.time() - st.session_state.last_refresh > 60:
+    st.session_state.last_refresh = time.time()
+    st.rerun()
+# --------------------------
 # ============================================================
 # SIDEBAR
 # ============================================================
