@@ -43,18 +43,24 @@ st.set_page_config(
 )
 hide_st_style = """
             <style>
-            /* Hides the top right menu (three dots) */
+            /* 1. Hide the three-dots menu and footer */
             #MainMenu {visibility: hidden;}
-            
-            /* Hides the Streamlit footer */
             footer {visibility: hidden;}
             
-            /* Hides the "Share, Star, Edit, GitHub" top bar */
-            header[data-testid="stHeader"] {background: transparent;}
-            div[data-testid="stToolbar"] {visibility: hidden;}
+            /* 2. Make the top header invisible, but keep the space (so the arrow stays) */
+            header[data-testid="stHeader"] {
+                background-color: transparent !important;
+            }
             
-            /* Hides the "Manage app" floating button */
-            div[data-testid="stAppDeployButton"] {display: none;}
+            /* 3. Target and hide ONLY the toolbar buttons (Share, Star, Edit) */
+            div[data-testid="stToolbar"] {
+                visibility: hidden !important;
+            }
+            
+            /* 4. Hide the Manage App button */
+            .stAppDeployButton {
+                display: none !important;
+            }
             </style>
             """
 st.markdown(hide_st_style, unsafe_allow_html=True)
