@@ -43,16 +43,18 @@ st.set_page_config(
 )
 hide_st_style = """
             <style>
-            /* Hides the Streamlit Main Menu (three dots) */
+            /* Hides the top right menu (three dots) */
             #MainMenu {visibility: hidden;}
             
-            /* Hides the Streamlit Footer ("Made with Streamlit") */
+            /* Hides the Streamlit footer */
             footer {visibility: hidden;}
             
-            /* Hides the "Manage App" floating button */
-            .stAppDeployButton {display: none;}
+            /* Hides the "Share, Star, Edit, GitHub" top bar */
+            header[data-testid="stHeader"] {background: transparent;}
+            div[data-testid="stToolbar"] {visibility: hidden;}
             
-            /* Do NOT hide the header, or the sidebar toggle disappears */
+            /* Hides the "Manage app" floating button */
+            div[data-testid="stAppDeployButton"] {display: none;}
             </style>
             """
 st.markdown(hide_st_style, unsafe_allow_html=True)
