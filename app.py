@@ -31,7 +31,33 @@ try:
 except Exception as e:
     CORE_OK = False
     log.exception("Imports failed")
+import os
+import json
+import urllib.request
+import streamlit as st
 
+def load_state_from_supabase():
+    url = os.getenv("SUPABASE_URL", "").strip()
+    key = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+    
+    # If keys are missing, fallback to local file
+    if not url or not key:
+        return load_state() 
+        
+    try:
+        # Fetch the latest state from Supabase
+        req = urllib.request.Request(
+            f"{url}/rest/v1/scalp_state?id=eq.default&select=payload",
+            headers={"apikey": key, "Authorization": f"Bearer {key}"}
+        )
+        with urllib.request.urlopen(req, timeout=8) as response:
+            data = json.loads(response.read().decode())
+            if data and len(data) > 0:
+                return data[0]["payload"]
+    except Exception as e:
+        st.error(f"Cloud Sync Error: {e}")
+        
+    return {"status": "idle", "cycle_count": 0, "signals": [], "warnings": [], "scanned": []}
 # ============================================================
 # PAGE CONFIG & STATE
 # ============================================================
