@@ -41,16 +41,19 @@ st.set_page_config(
     layout="wide", 
     initial_sidebar_state="expanded"
 )
-st.markdown('<link rel="manifest" href="manifest.json">', unsafe_allow_html=True)
-# Hide Streamlit default branding (Safe Version)
 hide_st_style = """
             <style>
-            #MainMenu {visibility: hidden;}
+            /* Hides the top white header bar (Share, Star, Edit, GitHub) */
+            header[data-testid="stHeader"] {visibility: hidden; background: rgba(0,0,0,0);}
+            
+            /* Hides the "Manage app" floating button at the bottom right */
+            .stAppDeployButton {display: none;}
+            
+            /* Hides the Streamlit footer */
             footer {visibility: hidden;}
             </style>
             """
 st.markdown(hide_st_style, unsafe_allow_html=True)
-
 @st.cache_data(ttl=60, show_spinner=False)
 def _cached_tf(symbol: str) -> dict[str, pd.DataFrame]:
     return fetch_all_timeframes(symbol, closed_only=True)
