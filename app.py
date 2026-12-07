@@ -41,28 +41,7 @@ st.set_page_config(
     layout="wide", 
     initial_sidebar_state="expanded"
 )
-hide_st_style = """
-            <style>
-            /* 1. Hide the three-dots menu and footer */
-            #MainMenu {visibility: hidden;}
-            footer {visibility: hidden;}
-            
-            /* 2. Make the top header invisible, but keep the space (so the arrow stays) */
-            header[data-testid="stHeader"] {
-                background-color: transparent !important;
-            }
-            
-            /* 3. Target and hide ONLY the toolbar buttons (Share, Star, Edit) */
-            div[data-testid="stToolbar"] {
-                visibility: hidden !important;
-            }
-            
-            /* 4. Hide the Manage App button */
-            .stAppDeployButton {
-                display: none !important;
-            }
-            </style>
-            """
+
 st.markdown(hide_st_style, unsafe_allow_html=True)
 @st.cache_data(ttl=60, show_spinner=False)
 def _cached_tf(symbol: str) -> dict[str, pd.DataFrame]:
