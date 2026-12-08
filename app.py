@@ -145,7 +145,7 @@ def load_state():
 # ============================================================
 # CHART BUILDER
 # ============================================================
-def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int):
+def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int, analysis=none):
     df = frames.get(selected_tf)
     if df is None or df.empty: 
         return go.Figure()
@@ -180,15 +180,33 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int)
         row=1, col=1
     )
 
-    if CORE_OK:
-        # Draw 4H Zones
-        if selected_tf == "4H":
-            zones = detect_4h_zones(df)
-            for z in zones:
-                color = "rgba(8,153,129,0.2)" if z.direction == 1 else "rgba(242,54,69,0.2)"
-                border = "#089981" if z.direction == 1 else "#F23645"
-                fig.add_hrect(y0=z.low, y1=z.high, fillcolor=color, line=dict(color=border, width=1), row=1, col=1)
+if CORE_OK:
+    # 1. Always try to draw 4H Zones if we have 4H data
+    df_4h = frames.get("4H")
+    if df_4h is not None and not df_4h.empty:
+        zones_4h = detect_4h_zones(df_4h)
+        for z in zones_4h:
+            color = "rgba(8,153,129,0.2)" if z.direction == 1 else "rgba(242,54,69,0.2)"
+            border = "#089981" if z.direction == 1 else "#F23645"
+            fig.add_hrect(y0=z.low, y1=z.high, fillcolor=color, line=dict(color=border, width=1), row=1, col=1)
 
+    # 2. If we are on the 15m chart, draw the 15m Order Block
+    if selected_tf == "15M":
+        # We need to check if there is a setup
+        # (You might need to pass the MarketAnalysis object to build_chart, or recalculate it here)
+        # For now, let's just draw the most recent 15m swing high/low as a test
+        pass 
+# 2. Draw the 15M Order Block if we are on the 15M chart
+    if selected_tf == "15M" and analysis and analysis.setup_15m:
+    setup = analysis.setup_15m
+    # Draw the green box for the Order Block
+    fig.add_hrect(
+        y0=setup["ob_low"], 
+        y1=setup["ob_high"], 
+        fillcolor="rgba(38,166,154,0.3)", # Green fill
+        line=dict(color="#26a69a", width=2), 
+        row=1, col=1
+            )
     fig.update_layout(
         template="plotly_dark", height=750, xaxis_rangeslider_visible=False,
         paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
@@ -236,7 +254,10 @@ def render_chart():
         )
     
     frames = _cached_tf(st.session_state.symbol)
-    fig = build_chart(frames, st.session_state.symbol, selected_tf, lookback)
+    # 1. Calculate the analysis first so we know where the 15m OB is
+    from strategy import analyze_market
+    analysis = analyze_market(st.session_state.symbol, frames)
+    fig = build_chart(frames, st.session_state.symbol, selected_tf, lookback,analysis)
     
     st.plotly_chart(fig, use_container_width=True, config={
         "scrollZoom": True, 
