@@ -225,7 +225,7 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
     fig.update_yaxes(gridcolor="#1f2530", side="right", autorange=True, fixedrange=False)
     
     return fig
-========================================================
+
 # PAGE RENDERERS
 # ============================================================
 def render_dashboard():
