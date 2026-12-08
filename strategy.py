@@ -109,98 +109,67 @@ def detect_4h_zones(df_4h: pd.DataFrame) -> list[Zone]:
 # 2. 15M SETUP (Sweep 16 + Volume/Delta Filter + BOS)
 # =====================================================================
 def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
-    if len(df_15m) < SWEEP_LOOKBACK + 10: return None
-    atr_val = _last_atr(df_15m)
-    if atr_val <= 0: return None
-
-    # 1. Volume & Delta (From your Pine Script)
-    raw_delta = (df_15m["Close"] - df_15m["Open"]) / (df_15m["High"] - df_15m["Low"]).replace(0, np.nan)
-    delta_proxy = raw_delta.ewm(span=DELTA_EMA_LENGTH, adjust=False).mean().fillna(0)
-    avg_vol = df_15m["Volume"].rolling(RVOL_LENGTH).mean()
-    rvol = (df_15m["Volume"] / avg_vol).fillna(1.0)
+    if len(df_15m) < 30: return None
     
-    current_rvol = float(rvol.iloc[-1])
-    current_delta = float(delta_proxy.iloc[-1])
+    # 1. Find the most recent swing high and low (Liquidity)
+    # Using a simple 3-candle pivot for 15m to react faster
+    highs, lows = _find_pivots(df_15m, strength=3)
+    if not highs or not lows: return None
     
-    # Filter Check
-    if current_rvol < MIN_RVOL: return None
-    if direction == 1 and current_delta < MIN_DELTA: return None
-    if direction == -1 and current_delta > -MIN_DELTA: return None
-
-    # 2. Liquidity Sweep (Using SWEEP_LOOKBACK = 16)
-    prev_high = float(df_15m["High"].iloc[-SWEEP_LOOKBACK:-1].max())
-    prev_low = float(df_15m["Low"].iloc[-SWEEP_LOOKBACK:-1].min())
+    last_high_price = highs[-1][1]
+    last_low_price = lows[-1][1]
+    
     last_close = float(df_15m["Close"].iloc[-1])
     last_high = float(df_15m["High"].iloc[-1])
     last_low = float(df_15m["Low"].iloc[-1])
 
-    sweep = False
-    if direction == 1 and last_low < prev_low and last_close > prev_low:
-        sweep = True
-    if direction == -1 and last_high > prev_high and last_close < prev_high:
-        sweep = True
-        
-    if not sweep: return None
-
-    # 3. BOS Detection
-    highs, lows = _find_pivots(df_15m, 5)
-    bos_dir = 0
-    if direction == 1:
-        for _, p_px in highs[-5:]:
-            if last_close > p_px: bos_dir = 1; break
-    if direction == -1:
-        for _, p_px in lows[-5:]:
-            if last_close < p_px: bos_dir = -1; break
+    # 2. Check for Sweep and BOS
+    sweep_detected = False
+    bos_detected = False
+    
+    if direction == 1: # Bullish Setup
+        # Sweep: Wick goes below the low, but closes above it
+        if last_low < last_low_price and last_close > last_low_price:
+            sweep_detected = True
+        # BOS: Price breaks above the most recent short-term high
+        if last_close > last_high_price:
+            bos_detected = True
             
-    if bos_dir == 0 or bos_dir != direction: return None
+    else: # Bearish Setup
+        # Sweep: Wick goes above the high, but closes below it
+        if last_high > last_high_price and last_close < last_high_price:
+            sweep_detected = True
+        # BOS: Price breaks below the most recent short-term low
+        if last_close < last_low_price:
+            bos_detected = True
 
-    # 4. Order Block Creation (Scanning for minima/maxima)
+    # If we don't have both, don't return a setup
+    if not sweep_detected or not bos_detected:
+        return None
+
+    # 3. Find the Order Block (The last opposite candle)
     ob_low, ob_high = 0.0, 0.0
-    ob_index = -1
-    
-    if direction == 1:
-        # For bullish, find the lowest low (minima)
-        for i in range(len(df_15m)-1, len(df_15m)-SWEEP_LOOKBACK, -1):
-            if float(df_15m["Low"].iloc[i]) == df_15m["Low"].iloc[i-10:i].min():
-                ob_low = float(df_15m["Low"].iloc[i])
-                ob_high = float(df_15m["High"].iloc[i])
-                ob_index = i
-                break
-    else:
-        # For bearish, find the highest high (maxima)
-        for i in range(len(df_15m)-1, len(df_15m)-SWEEP_LOOKBACK, -1):
-            if float(df_15m["High"].iloc[i]) == df_15m["High"].iloc[i-10:i].max():
-                ob_low = float(df_15m["Low"].iloc[i])
-                ob_high = float(df_15m["High"].iloc[i])
-                ob_index = i
-                break
-                
-    if ob_low == 0.0 or ob_index == -1: return None
+    # Look back 10 candles to find the OB
+    for i in range(len(df_15m)-2, len(df_15m)-15, -1): 
+        candle = df_15m.iloc[i]
+        if direction == 1 and candle["Close"] < candle["Open"]: # Last down candle
+            ob_low = float(candle["Low"])
+            ob_high = float(candle["High"])
+            break
+        elif direction == -1 and candle["Close"] > candle["Open"]: # Last up candle
+            ob_low = float(candle["Low"])
+            ob_high = float(candle["High"])
+            break
 
-    # 5. 20% Mitigation Check
-    ob_range = ob_high - ob_low
-    if ob_range <= 0: return None
-    
-    mitigated = False
-    for j in range(ob_index + 1, len(df_15m)):
-        if direction == 1:
-            if float(df_15m["Low"].iloc[j]) <= (ob_high - (ob_range * 0.20)):
-                mitigated = True
-                break
-        else:
-            if float(df_15m["High"].iloc[j]) >= (ob_low + (ob_range * 0.20)):
-                mitigated = True
-                break
-                
-    if not mitigated: return None
+    if ob_low == 0.0: return None
 
     return {
-        "direction": bos_dir,
+        "direction": direction,
         "ob_low": ob_low,
         "ob_high": ob_high,
         "entry_price": last_close,
-        "atr": atr_val
-    }
+        "atr": _last_atr(df_15m)
+        }
 
 # =====================================================================
 # 3. MAIN ANALYSIS ENGINE
