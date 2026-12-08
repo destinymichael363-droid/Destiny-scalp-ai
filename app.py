@@ -186,16 +186,16 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
             for z in zones_4h:
                 color = "rgba(8,153,129,0.2)" if z.direction == 1 else "rgba(242,54,69,0.2)"
                 border = "#089981" if z.direction == 1 else "#F23645"
-                
-                box_height = abs(z.high - z.low)
-                if box_height < (current_price * 0.005):
-                    mid = (z.high + z.low) / 2
-                    y0 = mid - (current_price * 0.0025)
-                    y1 = mid + (current_price * 0.0025)
-                else:
-                    y0 = z.low
-                    y1 = z.high
-                fig.add_hrect(y0=y0, y1=y1, fillcolor=color, line=dict(color=border, width=1), row=1, col=1)
+                fig.add_shape(
+                    type="rect",
+                    x0=z.start_time, 
+                    x1=df.index[-1], 
+                    y0=z.low, 
+                    y1=z.high,
+                    fillcolor=color,
+                    line=dict(color=border, width=1),
+                    layer="below"
+                )
 
         if selected_tf == "15M" and analysis and analysis.setup_15m:
             setup = analysis.setup_15m
@@ -207,6 +207,7 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
             else:
                 y0 = setup["ob_low"]
                 y1 = setup["ob_high"]
+
             fig.add_hrect(
                 y0=y0, 
                 y1=y1, 
@@ -224,7 +225,7 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
     fig.update_yaxes(gridcolor="#1f2530", side="right", autorange=True, fixedrange=False)
     
     return fig
-# ============================================================
+========================================================
 # PAGE RENDERERS
 # ============================================================
 def render_dashboard():
