@@ -29,12 +29,17 @@ def _supabase_save_state(state: dict) -> None:
         req = urllib.request.Request(
             f"{url}/rest/v1/{SUPABASE_STATE_TABLE}?on_conflict=id",
             data=json.dumps([{"id": "default", "payload": state}], default=str).encode(),
-            headers={"apikey": key, "Authorization": f"Bearer {key}", "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates"},
+            headers={
+                "apikey": key, 
+                "Content-Type": "application/json", 
+                "Prefer": "resolution=merge-duplicates"
+            }, # <-- REMOVED the "Authorization" header
             method="POST"
         )
         urllib.request.urlopen(req, timeout=8)
+        log.info("Successfully synced state to Supabase.") # <-- Added log for success
     except Exception as e:
-        log.warning("Supabase state sync failed: %s", e)
+        log.error("Supabase state sync failed: %s", e) # <-- Changed to error for visibility
 
 def load_state() -> dict:
     if STATE_PATH.exists():
