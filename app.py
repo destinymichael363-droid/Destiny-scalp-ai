@@ -32,20 +32,28 @@ except Exception as e:
     CORE_OK = False
     log.exception("Imports failed")
 import os
+
+import os
 import json
 import urllib.request
 import streamlit as st
 
 def load_state_from_supabase():
-    url = os.getenv("SUPABASE_URL", "").strip()
-    key = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
-    
-    # If keys are missing, fallback to local file
+    # 1. Try to get keys from Streamlit Secrets first, then fallback to environment variables
+    try:
+        url = st.secrets.get("SUPABASE_URL", os.getenv("SUPABASE_URL", "")).strip()
+        key = st.secrets.get("SUPABASE_SERVICE_KEY", os.getenv("SUPABASE_SERVICE_KEY", "")).strip()
+    except Exception:
+        url = os.getenv("SUPABASE_URL", "").strip()
+        key = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+        
+    # 2. If keys are missing, show a warning so you know why it's idle
     if not url or not key:
+        st.warning("⚠️ Supabase keys not found in Streamlit Secrets. Falling back to local file.")
         return load_state() 
         
     try:
-        # Fetch the latest state from Supabase
+        # 3. Fetch the latest state from Supabase
         req = urllib.request.Request(
             f"{url}/rest/v1/scalp_state?id=eq.default&select=payload",
             headers={"apikey": key, "Authorization": f"Bearer {key}"}
@@ -54,9 +62,12 @@ def load_state_from_supabase():
             data = json.loads(response.read().decode())
             if data and len(data) > 0:
                 return data[0]["payload"]
+            else:
+                st.warning("⚠️ Connected to Supabase, but the table is empty.")
     except Exception as e:
         st.error(f"Cloud Sync Error: {e}")
         
+    # 4. Fallback if everything fails
     return {"status": "idle", "cycle_count": 0, "signals": [], "warnings": [], "scanned": []}
 # ============================================================
 # PAGE CONFIG & STATE
