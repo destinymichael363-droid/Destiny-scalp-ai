@@ -203,7 +203,7 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int)
 # PAGE RENDERERS
 # ============================================================
 def render_dashboard():
-    state = load_state()
+    state = load_state_from_supabase()
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Worker", str(state.get("status", "idle")).upper())
     c2.metric("Cycles", state.get("cycle_count", 0))
@@ -265,7 +265,7 @@ def render_account():
         st.dataframe(pd.DataFrame(acct.trade_history), use_container_width=True, hide_index=True)
 
 def render_signals():
-    state = load_state()
+    state = load_state_from_supabase()
     signals = state.get("signals", [])
     if not signals: 
         st.info("No signals yet.")
