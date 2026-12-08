@@ -82,29 +82,26 @@ def detect_4h_zones(df_4h: pd.DataFrame) -> list[Zone]:
     atr = _last_atr(df_4h)
     if atr <= 0: return []
     
-    # We find pivots based on VOLUME (like your Pine Script ta.pivothigh(volume, length, length))
     highs, lows = _find_pivots(df_4h, VOLUME_PIVOT_LENGTH)
     zones = []
     
-    # Bullish OB: hl2 (midpoint) to CLOSE
+    # Bullish OB (Body of the lowest pivot)
     if lows:
-        # FIXED: Index is [0], Price is [1]
-        p_low_idx, p_low = lows[-1][0], lows[-1][1]
+        p_low_idx = lows[-1][0]
         pivot_bar = df_4h.iloc[p_low_idx]
-        # USE CLOSE INSTEAD OF LOW
-        pivot_close = float(pivot_bar["Close"])
-        hl2 = (pivot_bar["High"] + pivot_bar["Low"]) / 2.0
-        zones.append(Zone(pivot_close, hl2, "bullish_ob", 1))
+        # Use the candle body (Open to Close)
+        zone_low = min(float(pivot_bar["Open"]), float(pivot_bar["Close"]))
+        zone_high = max(float(pivot_bar["Open"]), float(pivot_bar["Close"]))
+        zones.append(Zone(zone_low, zone_high, "bullish_ob", 1))
         
-    # Bearish OB: CLOSE to hl2 (midpoint)
+    # Bearish OB (Body of the highest pivot)
     if highs:
-        # FIXED: Index is [0], Price is [1]
-        p_high_idx, p_high = highs[-1][0], highs[-1][1]
+        p_high_idx = highs[-1][0]
         pivot_bar = df_4h.iloc[p_high_idx]
-        # USE CLOSE INSTEAD OF HIGH
-        pivot_close = float(pivot_bar["Close"])
-        hl2 = (pivot_bar["High"] + pivot_bar["Low"]) / 2.0
-        zones.append(Zone(hl2, pivot_close, "bearish_ob", -1))
+        # Use the candle body (Open to Close)
+        zone_low = min(float(pivot_bar["Open"]), float(pivot_bar["Close"]))
+        zone_high = max(float(pivot_bar["Open"]), float(pivot_bar["Close"]))
+        zones.append(Zone(zone_low, zone_high, "bearish_ob", -1))
         
     return zones
 
