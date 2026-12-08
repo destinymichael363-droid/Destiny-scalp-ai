@@ -182,21 +182,23 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
 
     if CORE_OK:
         # 1. Always try to draw 4H Zones if we have 4H data
-        for z in zones_4h:
-    color = "rgba(8,153,129,0.2)" if z.direction == 1 else "rgba(242,54,69,0.2)"
-    border = "#089981" if z.direction == 1 else "#F23645"
-    
-    # Ensure the box has a minimum height so it doesn't look like a line
-    box_height = abs(z.high - z.low)
-    if box_height < (current_price * 0.005): # If box is too thin, make it wider
-        mid = (z.high + z.low) / 2
-        y0 = mid - (current_price * 0.0025)
-        y1 = mid + (current_price * 0.0025)
-    else:
-        y0 = z.low
-        y1 = z.high
+        if df_4h is not None and not df_4h.empty:
+    zones_4h = detect_4h_zones(df_4h)
+    for z in zones_4h:
+        color = "rgba(8,153,129,0.2)" if z.direction == 1 else "rgba(242,54,69,0.2)"
+        border = "#089981" if z.direction == 1 else "#F23645"
+        
+        # Ensure the box has a minimum height so it doesn't look like a line
+        box_height = abs(z.high - z.low)
+        if box_height < (current_price * 0.005): # If box is too thin, make it wider
+            mid = (z.high + z.low) / 2
+            y0 = mid - (current_price * 0.0025)
+            y1 = mid + (current_price * 0.0025)
+        else:
+            y0 = z.low
+            y1 = z.high
 
-    fig.add_hrect(y0=y0, y1=y1, fillcolor=color, line=dict(color=border, width=1), row=1, col=1)
+        fig.add_hrect(y0=y0, y1=y1, fillcolor=color, line=dict(color=border, width=1), row=1, col=1)
         # 2. If we are on the 15m chart, draw the 15m Order Block
         if selected_tf == "15M" and analysis and analysis.setup_15m:
     setup = analysis.setup_15m
