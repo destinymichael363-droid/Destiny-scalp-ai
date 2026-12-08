@@ -35,7 +35,7 @@ POLL_INTERVAL_SEC = 60
 # ============================================================
 # DATABASE (SUPABASE)
 # ============================================================
-SUPABASE_STATE_TABLE = "state"
+SUPABASE_STATE_TABLE = "scalp_state"
 
 # ============================================================
 # DATA LOADER SETTINGS
