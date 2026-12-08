@@ -78,32 +78,77 @@ def _find_pivots(df: pd.DataFrame, strength: int) -> tuple[list, list]:
 # 1. 4H ZONES (Using Volume Pivot 6 and CLOSE price)
 # =====================================================================
 def detect_4h_zones(df_4h: pd.DataFrame) -> list[Zone]:
-    if len(df_4h) < VOLUME_PIVOT_LENGTH + 5: return []
-    atr = _last_atr(df_4h)
-    if atr <= 0: return []
+    # 1. Setup from Pine Script
+    length = 6  # Your Volume Pivot Length
+    if len(df_4h) < length * 2 + 5: return []
     
-    highs, lows = _find_pivots(df_4h, VOLUME_PIVOT_LENGTH)
     zones = []
     
-    # Bullish OB (Body of the lowest pivot)
-    if lows:
-        p_low_idx = lows[-1][0]
-        pivot_bar = df_4h.iloc[p_low_idx]
-        # Use the candle body (Open to Close)
-        zone_low = min(float(pivot_bar["Open"]), float(pivot_bar["Close"]))
-        zone_high = max(float(pivot_bar["Open"]), float(pivot_bar["Close"]))
-        zones.append(Zone(zone_low, zone_high, "bullish_ob", 1))
+    # We need to iterate through history to find ALL valid OBs, not just the last one,
+    # so we can properly remove the ones that were mitigated.
+    # We look back from the current bar minus the pivot length.
+    for i in range(len(df_4h) - length - 1, length, -1):
+        pivot_candle = df_4h.iloc[i]
         
-    # Bearish OB (Body of the highest pivot)
-    if highs:
-        p_high_idx = highs[-1][0]
-        pivot_bar = df_4h.iloc[p_high_idx]
-        # Use the candle body (Open to Close)
-        zone_low = min(float(pivot_bar["Open"]), float(pivot_bar["Close"]))
-        zone_high = max(float(pivot_bar["Open"]), float(pivot_bar["Close"]))
-        zones.append(Zone(zone_low, zone_high, "bearish_ob", -1))
+        # --- CHECK 1: Is it a Volume Pivot? ---
+        # Look at the window of 'length' before and after
+        start_idx = i - length
+        end_idx = i + length + 1
+        if end_idx > len(df_4h): continue
         
-    return zones
+        vol_window = df_4h["Volume"].iloc[start_idx:end_idx]
+        if pivot_candle["Volume"] != vol_window.max(): continue
+            
+        # --- CHECK 2: Determine the 'os' state (Trend) ---
+        # upper = ta.highest(length) -> highest high of the 'length' bars before the pivot
+        # lower = ta.lowest(length) -> lowest low of the 'length' bars before the pivot
+        lookback_window = df_4h.iloc[start_idx:i]
+        upper = lookback_window["High"].max()
+        lower = lookback_window["Low"].min()
+        
+        os_state = -1
+        if pivot_candle["High"] > upper:
+            os_state = 0 # Bearish
+        elif pivot_candle["Low"] < lower:
+            os_state = 1 # Bullish
+            
+        if os_state == -1: continue
+            
+        # --- CHECK 3: Calculate Coordinates (hl2) ---
+        hl2 = (pivot_candle["High"] + pivot_candle["Low"]) / 2.0
+        
+        zone = None
+        if os_state == 1: # Bullish
+            zone = Zone(pivot_candle["Low"], hl2, "bullish_ob", 1)
+        elif os_state == 0: # Bearish
+            zone = Zone(hl2, pivot_candle["High"], "bearish_ob", -1)
+            
+        if not zone: continue
+        
+        # --- CHECK 4: Mitigation (The Disappearing Box) ---
+        # Check all candles AFTER the pivot to see if price closed past it.
+        # Pine Script mitigation = 'Close'
+        mitigated = False
+        for j in range(i + 1, len(df_4h)):
+            candle_close = df_4h["Close"].iloc[j]
+            if zone.direction == 1: # Bullish OB
+                if candle_close < zone.low: # Close below the OB bottom
+                    mitigated = True
+                    break
+            else: # Bearish OB
+                if candle_close > zone.high: # Close above the OB top
+                    mitigated = True
+                    break
+                    
+        if not mitigated:
+            zones.append(zone)
+            
+    # Pine Script only draws the last 'bull_ext_last' (3) and 'bear_ext_last' (3) boxes
+    # Let's return the most recent 3 of each
+    bull_zones = [z for z in zones if z.direction == 1][-3:]
+    bear_zones = [z for z in zones if z.direction == -1][-3:]
+    
+    return bull_zones + bear_zones
 
 # =====================================================================
 # 2. 15M SETUP (Sweep 16 + Volume/Delta Filter + BOS)
