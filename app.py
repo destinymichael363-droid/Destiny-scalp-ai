@@ -197,7 +197,7 @@ if CORE_OK:
         # For now, let's just draw the most recent 15m swing high/low as a test
         pass 
 # 2. Draw the 15M Order Block if we are on the 15M chart
-    if selected_tf == "15M" and analysis and analysis.setup_15m:
+if selected_tf == "15M" and analysis and analysis.setup_15m:
     setup = analysis.setup_15m
     # Draw the green box for the Order Block
     fig.add_hrect(
