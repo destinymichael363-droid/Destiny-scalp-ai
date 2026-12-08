@@ -145,7 +145,7 @@ def load_state():
 # ============================================================
 # CHART BUILDER
 # ============================================================
-def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int, analysis=none):
+def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int, analysis=None):
     df = frames.get(selected_tf)
     if df is None or df.empty: 
         return go.Figure()
@@ -180,36 +180,36 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
         row=1, col=1
     )
 
-if CORE_OK:
-    # 1. Always try to draw 4H Zones if we have 4H data
-    df_4h = frames.get("4H")
-    if df_4h is not None and not df_4h.empty:
-        zones_4h = detect_4h_zones(df_4h)
-        for z in zones_4h:
-            color = "rgba(8,153,129,0.2)" if z.direction == 1 else "rgba(242,54,69,0.2)"
-            border = "#089981" if z.direction == 1 else "#F23645"
-            fig.add_hrect(y0=z.low, y1=z.high, fillcolor=color, line=dict(color=border, width=1), row=1, col=1)
+    if CORE_OK:
+        # 1. Always try to draw 4H Zones if we have 4H data
+        df_4h = frames.get("4H")
+        if df_4h is not None and not df_4h.empty:
+            zones_4h = detect_4h_zones(df_4h)
+            for z in zones_4h:
+                color = "rgba(8,153,129,0.2)" if z.direction == 1 else "rgba(242,54,69,0.2)"
+                border = "#089981" if z.direction == 1 else "#F23645"
+                fig.add_hrect(y0=z.low, y1=z.high, fillcolor=color, line=dict(color=border, width=1), row=1, col=1)
 
-    # 2. If we are on the 15m chart, draw the 15m Order Block
-    if selected_tf == "15M" and analysis and analysis.setup_15m:
-        setup = analysis.setup_15m
-        fig.add_hrect(
-            y0=setup["ob_low"], 
-            y1=setup["ob_high"], 
-            fillcolor="rgba(38,166,154,0.3)", # Green fill
-            line=dict(color="#26a69a", width=2), 
-            row=1, col=1
-        )
+        # 2. If we are on the 15m chart, draw the 15m Order Block
+        if selected_tf == "15M" and analysis and analysis.setup_15m:
+            setup = analysis.setup_15m
+            fig.add_hrect(
+                y0=setup["ob_low"], 
+                y1=setup["ob_high"], 
+                fillcolor="rgba(38,166,154,0.3)", # Green fill
+                line=dict(color="#26a69a", width=2), 
+                row=1, col=1
+            )
 
-fig.update_layout(
-    template="plotly_dark", height=750, xaxis_rangeslider_visible=False,
-    paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
-    margin=dict(l=10, r=80, t=40, b=10), dragmode="pan",
-)
-fig.update_xaxes(gridcolor="#1f2530", showticklabels=True)
-fig.update_yaxes(gridcolor="#1f2530", side="right", autorange=True, fixedrange=False)
-
-return fig
+    fig.update_layout(
+        template="plotly_dark", height=750, xaxis_rangeslider_visible=False,
+        paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
+        margin=dict(l=10, r=80, t=40, b=10), dragmode="pan",
+    )
+    fig.update_xaxes(gridcolor="#1f2530", showticklabels=True)
+    fig.update_yaxes(gridcolor="#1f2530", side="right", autorange=True, fixedrange=False)
+    
+    return fig
 # ============================================================
 # PAGE RENDERERS
 # ============================================================
