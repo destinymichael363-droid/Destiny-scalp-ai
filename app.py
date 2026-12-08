@@ -191,32 +191,25 @@ if CORE_OK:
             fig.add_hrect(y0=z.low, y1=z.high, fillcolor=color, line=dict(color=border, width=1), row=1, col=1)
 
     # 2. If we are on the 15m chart, draw the 15m Order Block
-    if selected_tf == "15M":
-        # We need to check if there is a setup
-        # (You might need to pass the MarketAnalysis object to build_chart, or recalculate it here)
-        # For now, let's just draw the most recent 15m swing high/low as a test
-        pass 
-# 2. Draw the 15M Order Block if we are on the 15M chart
-if selected_tf == "15M" and analysis and analysis.setup_15m:
-    setup = analysis.setup_15m
-    # Draw the green box for the Order Block
-    fig.add_hrect(
-        y0=setup["ob_low"], 
-        y1=setup["ob_high"], 
-        fillcolor="rgba(38,166,154,0.3)", # Green fill
-        line=dict(color="#26a69a", width=2), 
-        row=1, col=1
-            )
-    fig.update_layout(
-        template="plotly_dark", height=750, xaxis_rangeslider_visible=False,
-        paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
-        margin=dict(l=10, r=80, t=40, b=10), dragmode="pan",
-    )
-    fig.update_xaxes(gridcolor="#1f2530", showticklabels=True)
-    fig.update_yaxes(gridcolor="#1f2530", side="right", autorange=True, fixedrange=False)
-    
-    return fig
+    if selected_tf == "15M" and analysis and analysis.setup_15m:
+        setup = analysis.setup_15m
+        fig.add_hrect(
+            y0=setup["ob_low"], 
+            y1=setup["ob_high"], 
+            fillcolor="rgba(38,166,154,0.3)", # Green fill
+            line=dict(color="#26a69a", width=2), 
+            row=1, col=1
+        )
 
+fig.update_layout(
+    template="plotly_dark", height=750, xaxis_rangeslider_visible=False,
+    paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
+    margin=dict(l=10, r=80, t=40, b=10), dragmode="pan",
+)
+fig.update_xaxes(gridcolor="#1f2530", showticklabels=True)
+fig.update_yaxes(gridcolor="#1f2530", side="right", autorange=True, fixedrange=False)
+
+return fig
 # ============================================================
 # PAGE RENDERERS
 # ============================================================
