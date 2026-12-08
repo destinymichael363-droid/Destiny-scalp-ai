@@ -165,7 +165,6 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
     colors = ["#26a69a" if c >= o else "#ef5350" for o, c in zip(df["Open"], df["Close"])]
     fig.add_trace(go.Bar(x=x, y=df["Volume"], marker_color=colors, opacity=0.4, showlegend=False), row=2, col=1)
 
-    # Live Price Line
     current_price = float(df["Close"].iloc[-1])
     prev_price = float(df["Close"].iloc[-2]) if len(df) > 1 else current_price
     price_color = "#26a69a" if current_price >= prev_price else "#ef5350"
@@ -181,57 +180,50 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
     )
 
     if CORE_OK:
-    # 1. Always try to draw 4H Zones if we have 4H data
-    df_4h = frames.get("4H")
-    if df_4h is not None and not df_4h.empty:
-        zones_4h = detect_4h_zones(df_4h)
-        for z in zones_4h:
-            color = "rgba(8,153,129,0.2)" if z.direction == 1 else "rgba(242,54,69,0.2)"
-            border = "#089981" if z.direction == 1 else "#F23645"
-            
-            # Ensure the box has a minimum height so it doesn't look like a line
-            box_height = abs(z.high - z.low)
-            if box_height < (current_price * 0.005):
-                mid = (z.high + z.low) / 2
-                y0 = mid - (current_price * 0.0025)
-                y1 = mid + (current_price * 0.0025)
+        df_4h = frames.get("4H")
+        if df_4h is not None and not df_4h.empty:
+            zones_4h = detect_4h_zones(df_4h)
+            for z in zones_4h:
+                color = "rgba(8,153,129,0.2)" if z.direction == 1 else "rgba(242,54,69,0.2)"
+                border = "#089981" if z.direction == 1 else "#F23645"
+                
+                box_height = abs(z.high - z.low)
+                if box_height < (current_price * 0.005):
+                    mid = (z.high + z.low) / 2
+                    y0 = mid - (current_price * 0.0025)
+                    y1 = mid + (current_price * 0.0025)
+                else:
+                    y0 = z.low
+                    y1 = z.high
+                fig.add_hrect(y0=y0, y1=y1, fillcolor=color, line=dict(color=border, width=1), row=1, col=1)
+
+        if selected_tf == "15M" and analysis and analysis.setup_15m:
+            setup = analysis.setup_15m
+            box_height = abs(setup["ob_high"] - setup["ob_low"])
+            if box_height < (current_price * 0.002): 
+                mid = (setup["ob_high"] + setup["ob_low"]) / 2
+                y0 = mid - (current_price * 0.001)
+                y1 = mid + (current_price * 0.001)
             else:
-                y0 = z.low
-                y1 = z.high
+                y0 = setup["ob_low"]
+                y1 = setup["ob_high"]
+            fig.add_hrect(
+                y0=y0, 
+                y1=y1, 
+                fillcolor="rgba(38,166,154,0.3)", 
+                line=dict(color="#26a69a", width=2), 
+                row=1, col=1
+            )
 
-            fig.add_hrect(y0=y0, y1=y1, fillcolor=color, line=dict(color=border, width=1), row=1, col=1)
-
-    # 2. If we are on the 15m chart, draw the 15m Order Block
-    if selected_tf == "15M" and analysis and analysis.setup_15m:
-        setup = analysis.setup_15m
-        
-        # Ensure the 15m OB is visible
-        box_height = abs(setup["ob_high"] - setup["ob_low"])
-        if box_height < (current_price * 0.002): 
-            mid = (setup["ob_high"] + setup["ob_low"]) / 2
-            y0 = mid - (current_price * 0.001)
-            y1 = mid + (current_price * 0.001)
-        else:
-            y0 = setup["ob_low"]
-            y1 = setup["ob_high"]
-
-        fig.add_hrect(
-            y0=y0, 
-            y1=y1, 
-            fillcolor="rgba(38,166,154,0.3)", 
-            line=dict(color="#26a69a", width=2), 
-            row=1, col=1
-        )
-
-fig.update_layout(
-    template="plotly_dark", height=750, xaxis_rangeslider_visible=False,
-    paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
-    margin=dict(l=10, r=80, t=40, b=10), dragmode="pan",
-)
-fig.update_xaxes(gridcolor="#1f2530", showticklabels=True)
-fig.update_yaxes(gridcolor="#1f2530", side="right", autorange=True, fixedrange=False)
-
-return fig
+    fig.update_layout(
+        template="plotly_dark", height=750, xaxis_rangeslider_visible=False,
+        paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
+        margin=dict(l=10, r=80, t=40, b=10), dragmode="pan",
+    )
+    fig.update_xaxes(gridcolor="#1f2530", showticklabels=True)
+    fig.update_yaxes(gridcolor="#1f2530", side="right", autorange=True, fixedrange=False)
+    
+    return fig
 # ============================================================
 # PAGE RENDERERS
 # ============================================================
