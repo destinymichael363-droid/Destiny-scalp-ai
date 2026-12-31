@@ -45,11 +45,13 @@ OHLCV = ["Open", "High", "Low", "Close", "Volume"]
 TF_MINUTES = {
     "4H": 240,
     "1H": 60,
-    "15M": 15
+    "15M": 15,
+    "5M": 5,
 }
 
 INTERVAL_MAP = {
     "4H": {"interval": "4h"},
     "1H": {"interval": "1h"},
     "15M": {"interval": "15min"}
+    "5M": ("interval": "5min")
 }
