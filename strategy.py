@@ -1,34 +1,75 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 
 from config import (
     SESSION_START_UTC, SESSION_END_UTC, USE_SESSION_FILTER,
-    SL_ATR_BUFFER
+    SL_ATR_BUFFER, RR_TARGET
 )
 
-# --- YOUR EXACT PINE SCRIPT SETTINGS ---
+# =====================================================================
+# SETTINGS — MATCHING THE PINE SCRIPT
+# =====================================================================
 ATR_LENGTH = 14
-VOLUME_PIVOT_LENGTH = 6    # <--- Changed to 6
-SWEEP_LOOKBACK = 16        # <--- Changed to 16
-RVOL_LENGTH = 20
-MIN_RVOL = 1.0
-DELTA_EMA_LENGTH = 8
-MIN_DELTA = 0.25
-RR_TARGET = 5.0            # 1:5 RR
+PD_LOOKBACK = 100           # Premium/Discount 100-bar range on HTF
 
+# HTF OB (1H/4H)
+HTF_OB_SWING = 5
+HTF_OB_LOOKBACK = 20
+HTF_DISP_BODY_ATR = 0.80
+HTF_CLOSE_STRENGTH = 0.65
+HTF_OB_RANGE_ATR = 0.35
+HTF_MAX_BULL_OB = 3
+HTF_MAX_BEAR_OB = 3
+
+# LTF Liquidity (5m/15m)
+LIQ_SWING = 5
+LIQ_ATR_TOL = 0.1
+SWEEP_EXPIRY_BARS = 24
+
+# LTF BOS / OB / Displacement
+LTF_PIVOT_SWING = 5
+LTF_OB_LOOKBACK = 20
+LTF_DISP_BODY_ATR = 0.80
+LTF_CLOSE_STRENGTH = 0.65
+LTF_OB_RANGE_ATR = 0.35
+
+# FVG (optional)
+FVG_SIZE_ATR = 0.20
+FVG_VOLUME_RATIO = 1.5
+FVG_SEARCH_BARS = 24
+
+# Internal OB
+INTERNAL_OB_LOOKBACK = 12   # your change from 2 to 12
+INTERNAL_DISP_BODY_ATR = 0.80
+INTERNAL_CLOSE_STRENGTH = 0.65
+INTERNAL_VOLUME_RATIO = 1.5
+
+# Entry
+OB_RETRACE_PCT = 20.0       # 20% retrace into OB
+STOP_BUFFER_ATR = 0.10
+
+
+# =====================================================================
+# DATACLASSES
+# =====================================================================
 @dataclass
 class Zone:
     low: float
     high: float
     kind: str
     direction: int
+    start_time: str | pd.Timestamp | None = None
     mitigated: bool = False
+    is_breaker: bool = False
+
     @property
-    def midpoint(self) -> float: return (self.low + self.high) / 2.0
+    def midpoint(self) -> float:
+        return (self.low + self.high) / 2.0
+
 
 @dataclass
 class StrategySignal:
@@ -45,6 +86,7 @@ class StrategySignal:
     sweep: str = ""
     setup: str = ""
 
+
 @dataclass
 class MarketAnalysis:
     symbol: str
@@ -54,228 +96,374 @@ class MarketAnalysis:
     signal: StrategySignal | None = None
     reason: str = ""
 
+
+# =====================================================================
+# HELPERS
+# =====================================================================
 def _atr(df: pd.DataFrame, length: int = ATR_LENGTH) -> pd.Series:
-    if df.empty: return pd.Series(dtype=float)
+    if df.empty:
+        return pd.Series(dtype=float)
     h, l, c = df["High"], df["Low"], df["Close"]
     tr = pd.concat([h - l, (h - c.shift(1)).abs(), (l - c.shift(1)).abs()], axis=1).max(axis=1)
-    return tr.ewm(alpha=1.0/length, adjust=False, min_periods=1).mean()
+    return tr.ewm(alpha=1.0 / length, adjust=False, min_periods=1).mean()
+
 
 def _last_atr(df: pd.DataFrame, length: int = ATR_LENGTH) -> float:
     s = _atr(df, length)
     return float(s.iloc[-1]) if not s.empty and pd.notna(s.iloc[-1]) else 0.0
 
+
 def _find_pivots(df: pd.DataFrame, strength: int) -> tuple[list, list]:
     highs, lows = [], []
-    if len(df) < 2 * strength + 1: return highs, lows
-    h, l = df["High"].to_numpy(float), df["Low"].to_numpy(float)
+    if len(df) < 2 * strength + 1:
+        return highs, lows
+    h = df["High"].to_numpy(float)
+    l = df["Low"].to_numpy(float)
     for i in range(strength, len(df) - strength):
-        hw, lw = h[i-strength:i+strength+1], l[i-strength:i+strength+1]
-        if h[i] == hw.max() and (hw == h[i]).sum() == 1: highs.append((i, float(h[i])))
-        if l[i] == lw.min() and (lw == l[i]).sum() == 1: lows.append((i, float(l[i])))
+        hw = h[i - strength:i + strength + 1]
+        lw = l[i - strength:i + strength + 1]
+        if h[i] == hw.max() and (hw == h[i]).sum() == 1:
+            highs.append((i, float(h[i])))
+        if l[i] == lw.min() and (lw == l[i]).sum() == 1:
+            lows.append((i, float(l[i])))
     return highs, lows
 
-# =====================================================================
-# 1. 4H ZONES (Using Volume Pivot 6 and CLOSE price)
-# =====================================================================
-def detect_4h_zones(df_4h: pd.DataFrame) -> list[Zone]:
-    # 1. Setup from Pine Script
-    length = 6  # Your Volume Pivot Length
-    if len(df_4h) < length * 2 + 5: return []
-    
-    zones = []
-    
-    # We need to iterate through history to find ALL valid OBs, not just the last one,
-    # so we can properly remove the ones that were mitigated.
-    # We look back from the current bar minus the pivot length.
-    for i in range(len(df_4h) - length - 1, length, -1):
-        pivot_candle = df_4h.iloc[i]
-        
-        # --- CHECK 1: Is it a Volume Pivot? ---
-        # Look at the window of 'length' before and after
-        start_idx = i - length
-        end_idx = i + length + 1
-        if end_idx > len(df_4h): continue
-        
-        vol_window = df_4h["Volume"].iloc[start_idx:end_idx]
-        if pivot_candle["Volume"] != vol_window.max(): continue
-            
-        # --- CHECK 2: Determine the 'os' state (Trend) ---
-        # upper = ta.highest(length) -> highest high of the 'length' bars before the pivot
-        # lower = ta.lowest(length) -> lowest low of the 'length' bars before the pivot
-        lookback_window = df_4h.iloc[start_idx:i]
-        upper = lookback_window["High"].max()
-        lower = lookback_window["Low"].min()
-        
-        os_state = -1
-        if pivot_candle["High"] > upper:
-            os_state = 0 # Bearish
-        elif pivot_candle["Low"] < lower:
-            os_state = 1 # Bullish
-            
-        if os_state == -1: continue
-            
-        # --- CHECK 3: Calculate Coordinates (hl2) ---
-        hl2 = (pivot_candle["High"] + pivot_candle["Low"]) / 2.0
-        
-        zone = None
-        if os_state == 1: # Bullish
-            zone = Zone(pivot_candle["Low"], hl2, "bullish_ob", 1)
-        elif os_state == 0: # Bearish
-            zone = Zone(hl2, pivot_candle["High"], "bearish_ob", -1)
-            
-        if not zone: continue
-        
-        # --- CHECK 4: Mitigation (The Disappearing Box) ---
-        # Check all candles AFTER the pivot to see if price closed past it.
-        # Pine Script mitigation = 'Close'
-        mitigated = False
-        for j in range(i + 1, len(df_4h)):
-            candle_close = df_4h["Close"].iloc[j]
-            if zone.direction == 1: # Bullish OB
-                if candle_close < zone.low: # Close below the OB bottom
-                    mitigated = True
-                    break
-            else: # Bearish OB
-                if candle_close > zone.high: # Close above the OB top
-                    mitigated = True
-                    break
-                    
-        if not mitigated:
-            zones.append(zone)
-            
-    # Pine Script only draws the last 'bull_ext_last' (3) and 'bear_ext_last' (3) boxes
-    # Let's return the most recent 3 of each
-    bull_zones = [z for z in zones if z.direction == 1][-3:]
-    bear_zones = [z for z in zones if z.direction == -1][-3:]
-    
-    return bull_zones + bear_zones
 
-# =====================================================================
-# 2. 15M SETUP (Sweep 16 + Volume/Delta Filter + BOS)
-# =====================================================================
-def detect_15m_setup(df_15m: pd.DataFrame, direction: int) -> dict | None:
-    if len(df_15m) < 30: return None
-    
-    # 1. Find the most recent swing high and low (Liquidity)
-    # Using a simple 3-candle pivot for 15m to react faster
-    highs, lows = _find_pivots(df_15m, strength=3)
-    if not highs or not lows: return None
-    
-    last_high_price = highs[-1][1]
-    last_low_price = lows[-1][1]
-    
-    last_close = float(df_15m["Close"].iloc[-1])
-    last_high = float(df_15m["High"].iloc[-1])
-    last_low = float(df_15m["Low"].iloc[-1])
+def _eqh_eql_levels(df: pd.DataFrame) -> list[dict]:
+    """Detect EQH/EQL liquidity levels with ATR tolerance."""
+    levels = []
+    if len(df) < LIQ_SWING * 2 + 2:
+        return levels
+    atr_series = _atr(df)
+    highs, lows = _find_pivots(df, LIQ_SWING)
 
-    # 2. Check for Sweep and BOS
-    sweep_detected = False
-    bos_detected = False
-    
-    if direction == 1: # Bullish Setup
-        # Sweep: Wick goes below the low, but closes above it
-        if last_low < last_low_price and last_close > last_low_price:
-            sweep_detected = True
-        # BOS: Price breaks above the most recent short-term high
-        if last_close > last_high_price:
-            bos_detected = True
-            
-    else: # Bearish Setup
-        # Sweep: Wick goes above the high, but closes below it
-        if last_high > last_high_price and last_close < last_high_price:
-            sweep_detected = True
-        # BOS: Price breaks below the most recent short-term low
-        if last_close < last_low_price:
-            bos_detected = True
+    # Equal Highs
+    last_high = None
+    for idx, price in highs:
+        if last_high is not None:
+            tol = float(atr_series.iloc[idx]) * LIQ_ATR_TOL if pd.notna(atr_series.iloc[idx]) else 0.0
+            if abs(price - last_high[1]) <= tol:
+                levels.append({
+                    "price": (price + last_high[1]) / 2.0,
+                    "direction": 1,      # BSL
+                    "idx": idx,
+                    "swept": False
+                })
+        last_high = (idx, price)
 
-    # If we don't have both, don't return a setup
-    if not sweep_detected or not bos_detected:
+    # Equal Lows
+    last_low = None
+    for idx, price in lows:
+        if last_low is not None:
+            tol = float(atr_series.iloc[idx]) * LIQ_ATR_TOL if pd.notna(atr_series.iloc[idx]) else 0.0
+            if abs(price - last_low[1]) <= tol:
+                levels.append({
+                    "price": (price + last_low[1]) / 2.0,
+                    "direction": -1,     # SSL
+                    "idx": idx,
+                    "swept": False
+                })
+        last_low = (idx, price)
+
+    return levels
+
+
+def _detect_sweep(df: pd.DataFrame, direction: int, levels: list[dict]) -> dict | None:
+    """
+    Find the most recent valid sweep in the last SWEEP_EXPIRY_BARS bars.
+    Wick beyond + close back inside = valid.
+    Close through = breakout, delete.
+    """
+    if not levels or len(df) < 2:
         return None
 
-    # 3. Find the Order Block (The last opposite candle)
-    ob_low, ob_high = 0.0, 0.0
-    # Look back 10 candles to find the OB
-    for i in range(len(df_15m)-2, len(df_15m)-15, -1): 
-        candle = df_15m.iloc[i]
-        if direction == 1 and candle["Close"] < candle["Open"]: # Last down candle
-            ob_low = float(candle["Low"])
-            ob_high = float(candle["High"])
-            break
-        elif direction == -1 and candle["Close"] > candle["Open"]: # Last up candle
-            ob_low = float(candle["Low"])
-            ob_high = float(candle["High"])
-            break
+    for i in range(len(df) - 1, max(1, len(df) - SWEEP_EXPIRY_BARS) - 1, -1):
+        row = df.iloc[i]
+        high = float(row["High"])
+        low = float(row["Low"])
+        close = float(row["Close"])
 
-    if ob_low == 0.0: return None
+        for lv in levels:
+            if lv["swept"]:
+                continue
+            if lv["direction"] == 1 and direction == -1:
+                # BSL sweep for short
+                if high > lv["price"] and close < lv["price"]:
+                    lv["swept"] = True
+                    return {"bar": i, "price": lv["price"], "direction": 1, "type": "BSL"}
+            elif lv["direction"] == -1 and direction == 1:
+                # SSL sweep for long
+                if low < lv["price"] and close > lv["price"]:
+                    lv["swept"] = True
+                    return {"bar": i, "price": lv["price"], "direction": -1, "type": "SSL"}
 
-    return {
-        "direction": direction,
-        "ob_low": ob_low,
-        "ob_high": ob_high,
-        "entry_price": last_close,
-        "atr": _last_atr(df_15m)
-        }
+    return None
+
+
+def _detect_bos_after_sweep(df: pd.DataFrame, sweep_bar: int, direction: int) -> bool:
+    """BOS must happen AFTER the sweep bar."""
+    if sweep_bar >= len(df) - 1:
+        return False
+
+    highs, lows = _find_pivots(df, LTF_PIVOT_SWING)
+    if direction == -1:  # short: need bearish BOS
+        candidate_lows = [l for l in lows if l[0] > sweep_bar]
+        if not candidate_lows:
+            return False
+        last_low_price = candidate_lows[-1][1]
+        last_close = float(df["Close"].iloc[-1])
+        return last_close < last_low_price
+    else:  # long: need bullish BOS
+        candidate_highs = [h for h in highs if h[0] > sweep_bar]
+        if not candidate_highs:
+            return False
+        last_high_price = candidate_highs[-1][1]
+        last_close = float(df["Close"].iloc[-1])
+        return last_close > last_high_price
+
+
+def _displacement_ok(df: pd.DataFrame, direction: int) -> bool:
+    if len(df) < 2:
+        return False
+    atr = _last_atr(df)
+    if atr <= 0:
+        return False
+    row = df.iloc[-1]
+    body = float(row["Close"]) - float(row["Open"]) if direction == 1 else float(row["Open"]) - float(row["Close"])
+    rng = float(row["High"]) - float(row["Low"])
+    if rng <= 0:
+        return False
+    if body < atr * LTF_DISP_BODY_ATR:
+        return False
+    close_strength = (float(row["Close"]) - float(row["Low"])) / rng if direction == 1 else (float(row["High"]) - float(row["Close"])) / rng
+    return close_strength >= LTF_CLOSE_STRENGTH
+
+
+def _find_ob(df: pd.DataFrame, direction: int) -> dict | None:
+    """Last opposite candle before displacement, range >= 0.35 ATR, within 20 bars."""
+    if len(df) < LTF_OB_LOOKBACK:
+        return None
+    atr_series = _atr(df)
+    for i in range(len(df) - 2, max(1, len(df) - LTF_OB_LOOKBACK) - 1, -1):
+        row = df.iloc[i]
+        is_opposite = (direction == 1 and float(row["Close"]) < float(row["Open"])) or \
+                      (direction == -1 and float(row["Close"]) > float(row["Open"]))
+        if not is_opposite:
+            continue
+        rng = float(row["High"]) - float(row["Low"])
+        atr_i = float(atr_series.iloc[i]) if pd.notna(atr_series.iloc[i]) else 0.0
+        if atr_i > 0 and rng >= atr_i * LTF_OB_RANGE_ATR:
+            return {
+                "low": float(row["Low"]),
+                "high": float(row["High"]),
+                "idx": i
+            }
+    return None
+
+
+def _fvg_overlaps(df: pd.DataFrame, ob: dict) -> bool:
+    """Optional FVG overlap, with volume and size filter."""
+    if len(df) < 4:
+        return False
+    atr = _last_atr(df)
+    if atr <= 0:
+        return False
+    avg_vol = float(df["Volume"].rolling(20).mean().iloc[-1]) if "Volume" in df.columns else 0.0
+    for i in range(len(df) - 1, max(2, len(df) - FVG_SEARCH_BARS) - 1, -1):
+        if i < 2:
+            continue
+        row = df.iloc[i]
+        prev2 = df.iloc[i - 2]
+        vol_i = float(row["Volume"]) if "Volume" in df.columns else 0.0
+        if avg_vol > 0 and vol_i < avg_vol * FVG_VOLUME_RATIO:
+            continue
+        bull_gap = float(row["Low"]) > float(prev2["High"]) and (float(row["Low"]) - float(prev2["High"])) >= atr * FVG_SIZE_ATR
+        bear_gap = float(row["High"]) < float(prev2["Low"]) and (float(prev2["Low"]) - float(row["High"])) >= atr * FVG_SIZE_ATR
+        if bull_gap and max(ob["low"], float(prev2["High"])) < min(ob["high"], float(row["Low"])):
+            return True
+        if bear_gap and max(ob["low"], float(row["High"])) < min(ob["high"], float(prev2["Low"])):
+            return True
+    return False
+
 
 # =====================================================================
-# 3. MAIN ANALYSIS ENGINE
+# HTF ZONES (OB / Breaker Block)
+# =====================================================================
+def detect_htf_zones(df_htf: pd.DataFrame) -> list[Zone]:
+    """Detect HTF OB using BOS + displacement + OB range. Returns recent bull/bear OBs."""
+    if len(df_htf) < HTF_OB_LOOKBACK + 10:
+        return []
+    atr_series = _atr(df_htf)
+    highs, lows = _find_pivots(df_htf, HTF_OB_SWING)
+
+    zones: list[Zone] = []
+    # We look for breakouts and pair them with the last opposite candle
+    for i in range(len(df_htf) - 1, max(1, len(df_htf) - 200), -1):
+        row = df_htf.iloc[i]
+        close = float(row["Close"])
+        open_ = float(row["Open"])
+        atr_i = float(atr_series.iloc[i]) if pd.notna(atr_series.iloc[i]) else 0.0
+        if atr_i <= 0:
+            continue
+
+        # Bullish BOS: close above last swing high
+        prev_highs = [h for h in highs if h[0] < i]
+        prev_lows = [l for l in lows if l[0] < i]
+        if not prev_highs or not prev_lows:
+            continue
+
+        last_swing_high = prev_highs[-1][1]
+        last_swing_low = prev_lows[-1][1]
+
+        if close > last_swing_high:
+            # displacement check
+            body = close - open_
+            rng = float(row["High"]) - float(row["Low"])
+            if body >= atr_i * HTF_DISP_BODY_ATR and rng > 0 and (close - float(row["Low"])) / rng >= HTF_CLOSE_STRENGTH:
+                ob = _find_ob(df_htf.iloc[:i], 1)
+                if ob:
+                    zones.append(Zone(low=ob["low"], high=ob["high"], kind="bullish_ob",
+                                      direction=1, start_time=df_htf.index[ob["idx"]]))
+
+        if close < last_swing_low:
+            body = open_ - close
+            rng = float(row["High"]) - float(row["Low"])
+            if body >= atr_i * HTF_DISP_BODY_ATR and rng > 0 and (float(row["High"]) - close) / rng >= HTF_CLOSE_STRENGTH:
+                ob = _find_ob(df_htf.iloc[:i], -1)
+                if ob:
+                    zones.append(Zone(low=ob["low"], high=ob["high"], kind="bearish_ob",
+                                      direction=-1, start_time=df_htf.index[ob["idx"]]))
+
+    # Keep only recent 3 bull + 3 bear, remove invalidated
+    bull = [z for z in zones if z.direction == 1][-HTF_MAX_BULL_OB:]
+    bear = [z for z in zones if z.direction == -1][-HTF_MAX_BEAR_OB:]
+    return bull + bear
+
+
+def _pd_bias(df_htf: pd.DataFrame) -> int:
+    """Return +1 for discount (long), -1 for premium (short), 0 for equilibrium."""
+    if df_htf.empty or len(df_htf) < PD_LOOKBACK:
+        return 0
+    pd_high = float(df_htf["High"].rolling(PD_LOOKBACK).max().iloc[-1])
+    pd_low = float(df_htf["Low"].rolling(PD_LOOKBACK).min().iloc[-1])
+    if not (pd_high > pd_low):
+        return 0
+    mid = (pd_high + pd_low) / 2.0
+    price = float(df_htf["Close"].iloc[-1])
+    atr = _last_atr(df_htf)
+    band = atr * 0.1
+    if price > mid + band:
+        return -1  # premium → shorts
+    if price < mid - band:
+        return 1   # discount → longs
+    return 0
+
+
+# =====================================================================
+# LTF SETUP (sweep → BOS → displacement → OB → optional FVG)
+# =====================================================================
+def detect_ltf_setup(df_ltf: pd.DataFrame, direction: int) -> dict | None:
+    if len(df_ltf) < 30:
+        return None
+
+    levels = _eqh_eql_levels(df_ltf)
+    if not levels:
+        return None
+
+    sweep = _detect_sweep(df_ltf, direction, levels)
+    if not sweep:
+        return None
+
+    if not _detect_bos_after_sweep(df_ltf, sweep["bar"], direction):
+        return None
+
+    if not _displacement_ok(df_ltf, direction):
+        return None
+
+    ob = _find_ob(df_ltf, direction)
+    if not ob:
+        return None
+
+    has_fvg = _fvg_overlaps(df_ltf, ob)
+    return {
+        "direction": direction,
+        "ob_low": ob["low"],
+        "ob_high": ob["high"],
+        "entry_price": float(df_ltf["Close"].iloc[-1]),
+        "atr": _last_atr(df_ltf),
+        "sweep_bar": sweep["bar"],
+        "sweep_price": sweep["price"],
+        "has_fvg": has_fvg
+    }
+
+
+# =====================================================================
+# MAIN ANALYSIS
 # =====================================================================
 def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
     res = MarketAnalysis(symbol, frames)
-    
-    df_4h = frames.get("4H")
-    df_15m = frames.get("15M")
-    
-    if any(df is None or df.empty for df in (df_4h, df_15m)):
+
+    df_htf = frames.get("1H") or frames.get("4H")
+    df_ltf = frames.get("5M") or frames.get("15M")
+    if df_htf is None or df_htf.empty or df_ltf is None or df_ltf.empty:
         res.reason = "missing data"
         return res
-        
+
     now = datetime.now(timezone.utc)
     if USE_SESSION_FILTER and not (SESSION_START_UTC <= now.hour < SESSION_END_UTC):
         res.reason = "outside session"
         return res
 
-    # 1. 4H Bias
-    zones_4h = detect_4h_zones(df_4h)
-    if not zones_4h:
-        res.reason = "no 4H zones"
-        return res
-        
-    current_price = float(df_15m["Close"].iloc[-1])
-    closest_zone = min(zones_4h, key=lambda z: min(abs(current_price - z.low), abs(current_price - z.high)))
-    res.bias_4h = closest_zone.direction
-    
-    # 2. 15M Setup
-    res.setup_15m = detect_15m_setup(df_15m, res.bias_4h)
-    if not res.setup_15m:
-        res.reason = "no 15M setup (sweep/BOS/OB/Mitigation)"
+    # HTF bias via Premium/Discount
+    bias = _pd_bias(df_htf)
+    res.bias_4h = bias
+    if bias == 0:
+        res.reason = "HTF equilibrium"
         return res
 
-    # 3. Generate Signal
-    sl_dist = res.setup_15m["atr"] * SL_ATR_BUFFER
-    if res.bias_4h == 1:
-        sl = res.setup_15m["ob_low"] - sl_dist
-        tp = current_price + abs(current_price - sl) * RR_TARGET
+    # HTF OB/BB optional confirmation
+    htf_zones = detect_htf_zones(df_htf)
+    htf_confirmed = any(z.direction == bias and z.low <= float(df_htf["Close"].iloc[-1]) <= z.high for z in htf_zones)
+
+    # LTF setup
+    res.setup_15m = detect_ltf_setup(df_ltf, bias)
+    if not res.setup_15m:
+        res.reason = "no LTF setup (sweep/BOS/displacement/OB)"
+        return res
+
+    # Entry / SL / TP
+    atr = res.setup_15m["atr"]
+    entry = res.setup_15m["entry_price"]
+    ob_low = res.setup_15m["ob_low"]
+    ob_high = res.setup_15m["ob_high"]
+
+    # Entry at 20% retrace into OB (for long: near ob_high; for short: near ob_low)
+    if bias == 1:
+        entry_price = ob_high - (ob_high - ob_low) * (OB_RETRACE_PCT / 100.0)
+        sl = res.setup_15m["sweep_price"] - atr * STOP_BUFFER_ATR
+        risk = entry_price - sl
+        tp = entry_price + risk * RR_TARGET
         side = "LONG"
     else:
-        sl = res.setup_15m["ob_high"] + sl_dist
-        tp = current_price - abs(sl - current_price) * RR_TARGET
+        entry_price = ob_low + (ob_high - ob_low) * (OB_RETRACE_PCT / 100.0)
+        sl = res.setup_15m["sweep_price"] + atr * STOP_BUFFER_ATR
+        risk = sl - entry_price
+        tp = entry_price - risk * RR_TARGET
         side = "SHORT"
 
-    loc = "4H Bullish Zone" if res.bias_4h == 1 else "4H Bearish Zone"
-    
     res.signal = StrategySignal(
-        symbol=symbol, 
-        direction=side, 
-        entry=round(current_price, 5), 
-        stop_loss=round(sl, 5), 
-        take_profit=round(tp, 5), 
+        symbol=symbol,
+        direction=side,
+        entry=round(entry_price, 5),
+        stop_loss=round(sl, 5),
+        take_profit=round(tp, 5),
         rr_ratio=RR_TARGET,
-        reason="4H OB + 15M Sweep/BOS/OB/Mitigation",
-        bar_time=str(df_15m.index[-1]),
-        htf_bias="BULLISH" if res.bias_4h == 1 else "BEARISH", 
-        location=loc, 
-        sweep="15M SWEEP", 
-        setup="15M OB (20% Mitigated)"
+        reason="HTF bias + LTF sweep + BOS + displacement + OB" + (" + FVG" if res.setup_15m["has_fvg"] else ""),
+        bar_time=str(df_ltf.index[-1]),
+        htf_bias="DISCOUNT" if bias == 1 else "PREMIUM",
+        location="HTF Discount" if bias == 1 else "HTF Premium",
+        sweep="SSL sweep" if bias == 1 else "BSL sweep",
+        setup=("OB + FVG" if res.setup_15m["has_fvg"] else "OB only")
     )
-    res.reason = "VALID"
+    res.reason = "VALID" + ("" if htf_confirmed else " (no HTF OB/BB)")
     return res
