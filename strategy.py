@@ -403,11 +403,13 @@ def detect_ltf_setup(df_ltf: pd.DataFrame, direction: int) -> dict | None:
 def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
     res = MarketAnalysis(symbol, frames)
 
-    df_htf = frames.get("1H") or frames.get("4H")
-    df_ltf = frames.get("5M") or frames.get("15M")
-    if df_htf is None or df_htf.empty or df_ltf is None or df_ltf.empty:
-        res.reason = "missing data"
-        return res
+    df_htf = frames.get("1H")
+if df_htf is None or df_htf.empty:
+    df_htf = frames.get("4H")
+
+df_ltf = frames.get("5M")
+if df_ltf is None or df_ltf.empty:
+    df_ltf = frames.get("15M")
 
     now = datetime.now(timezone.utc)
     if USE_SESSION_FILTER and not (SESSION_START_UTC <= now.hour < SESSION_END_UTC):
