@@ -23,10 +23,9 @@ try:
     from broker import account_lock, load_account
     from worker import scan_once
     from data_loader import fetch_all_timeframes
-    # UPDATED IMPORTS TO MATCH NEW 4H/15M STRATEGY
-from strategy import (
-    detect_htf_zones, detect_ltf_setup, _find_pivots
-)
+    from strategy import (
+        detect_htf_zones, detect_ltf_setup, _find_pivots
+    )
     CORE_OK = True
 except Exception as e:
     CORE_OK = False
