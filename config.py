@@ -52,6 +52,6 @@ TF_MINUTES = {
 INTERVAL_MAP = {
     "4H": {"interval": "4h"},
     "1H": {"interval": "1h"},
-    "15M": {"interval": "15min"}
-    "5M": ("interval": "5min")
+    "15M": {"interval": "15min"},
+    "5M": {"interval": "5min"},
 }
