@@ -11,13 +11,14 @@ from config import OHLCV, TF_MINUTES, WATCHLIST
 
 log = logging.getLogger("scalp_data")
 
-SUPPORTED_TIMEFRAMES = ("4H", "1H", "15M")
+SUPPORTED_TIMEFRAMES = ("4H", "1H", "15M", "5M")
 
-BINANCE_INTERVAL_MAP = {"4H": "4h", "1H": "1h", "15M": "15m"}
+BINANCE_INTERVAL_MAP = {"4H": "4h", "1H": "1h", "15M": "15m", "5M": "5M"}
 YF_INTERVAL_MAP = {
     "4H": ("1h", "730d"),
     "1H": ("1h", "730d"),
     "15M": ("15m", "60d"),
+    "5M" : ("5m", "80d"),
 }
 
 def _empty() -> pd.DataFrame:
