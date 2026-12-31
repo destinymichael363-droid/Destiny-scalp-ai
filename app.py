@@ -188,7 +188,7 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
                 border = "#089981" if z.direction == 1 else "#F23645"
                 fig.add_shape(
                     type="rect",
-                    x0=z.start_time, 
+                    x0=z.start_time if z.start_time is not None else df.index[0],
                     x1=df.index[-1], 
                     y0=z.low, 
                     y1=z.high,
