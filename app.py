@@ -1,4 +1,20 @@
 import streamlit as st
+import os
+
+# --- Bridge Streamlit secrets into env vars that worker.py expects ---
+try:
+    if st.secrets.get("TELEGRAM_BOT_TOKEN"):
+        os.environ["TELEGRAM_TOKEN"] = str(st.secrets["TELEGRAM_BOT_TOKEN"])
+    elif st.secrets.get("TELEGRAM_TOKEN"):
+        os.environ["TELEGRAM_TOKEN"] = str(st.secrets["TELEGRAM_TOKEN"])
+
+    if st.secrets.get("TELEGRAM_CHAT_ID"):
+        os.environ["TELEGRAM_CHAT_ID"] = str(st.secrets["TELEGRAM_CHAT_ID"])
+
+    # Set your personal virtual account username here (so trades go to YOUR account)
+    os.environ.setdefault("AUTO_EXEC_USERS", "destiny")   # <-- change to your desired username
+except Exception:
+    pass
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
