@@ -10,16 +10,20 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# --- Sidebar restored ---
+# --- Working sidebar with clickable navigation ---
 with st.sidebar:
     st.header("Destiny AI · Scalp")
     st.caption("Sidebar restored ✅")
     st.divider()
-    st.write("Account")
-    st.write("Broker")
-    st.write("Telegram")
-    st.write("Settings")
 
+    page = st.radio(
+        "Navigate",
+        ["Chart", "Signals", "Worker", "Telegram", "Account", "Settings"],
+        index=0,
+        label_visibility="collapsed",
+    )
+    st.divider()
+    st.caption("v1 · Destiny AI")
 # ==================== UI ====================
 st.title("SCALP — Chart")
 st.markdown("Select Timeframe")
