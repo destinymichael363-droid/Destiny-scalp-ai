@@ -13,10 +13,8 @@ log = logging.getLogger("scalp_data")
 
 SUPPORTED_TIMEFRAMES = ("4H", "1H", "15M", "5M")
 
-# Binance intervals must be lowercase
 BINANCE_INTERVAL_MAP = {"4H": "4h", "1H": "1h", "15M": "15m", "5M": "5m"}
 
-# Twelve Data intervals (fixed: added 5M -> 5min)
 TWELVEDATA_INTERVAL_MAP = {
     "4H": "4h",
     "1H": "1h",
@@ -24,12 +22,16 @@ TWELVEDATA_INTERVAL_MAP = {
     "5M": "5min",
 }
 
+# FIXED: 5M max range for Yahoo is 60d, use 30d safely
 YF_INTERVAL_MAP = {
     "4H": ("1h", "730d"),
     "1H": ("1h", "730d"),
     "15M": ("15m", "60d"),
-    "5M": ("5m", "30d"),   # Yahoo 5m limited to ~30-60 days
+    "5M": ("5m", "30d"),
 }
+
+# Symbols that Twelve Data can't serve on free/basic plan → skip TD
+TD_BLOCKED_SYMBOLS = {"WTI/USD"}
 
 
 def _empty() -> pd.DataFrame:
@@ -87,14 +89,19 @@ def _drop_forming_bar(df: pd.DataFrame, bar_minutes: int) -> pd.DataFrame:
 def _fetch_twelvedata_batch(symbols: list[str], timeframe: str, limit: int) -> dict[str, pd.DataFrame]:
     api_key = (os.getenv("TWELVE_DATA_API_KEY") or "").strip()
     if not api_key:
-        raise ValueError("Twelve Data API key missing")
+        return {sym: _empty() for sym in symbols}
 
     td_interval = TWELVEDATA_INTERVAL_MAP.get(timeframe)
     if not td_interval:
-        # Always return a dict with every requested symbol mapped to empty df
         return {sym: _empty() for sym in symbols}
 
-    symbol_str = ",".join(symbols)
+    # Exclude blocked symbols from TD batch call
+    allowed = [s for s in symbols if s not in TD_BLOCKED_SYMBOLS]
+    results = {s: _empty() for s in symbols}
+    if not allowed:
+        return results
+
+    symbol_str = ",".join(allowed)
     url = "https://api.twelvedata.com/time_series"
     params = {
         "symbol": symbol_str,
@@ -103,22 +110,21 @@ def _fetch_twelvedata_batch(symbols: list[str], timeframe: str, limit: int) -> d
         "apikey": api_key,
         "format": "JSON",
     }
+    try:
+        resp = requests.get(url, params=params, timeout=20)
+        data = resp.json()
+    except Exception as e:
+        log.warning(f"TwelveData batch request error: {e}")
+        return results
 
-    resp = requests.get(url, params=params, timeout=20)
-    data = resp.json()
+    if len(allowed) == 1:
+        data = {allowed[0]: data}
 
-    results = {}
-
-    if len(symbols) == 1:
-        data = {symbols[0]: data}
-
-    for sym in symbols:
+    for sym in allowed:
         sym_data = data.get(sym, {})
         if sym_data.get("status") == "error" or "values" not in sym_data:
             log.warning(f"TwelveData failed for {sym} {timeframe}: {sym_data.get('message', 'Unknown')}")
-            results[sym] = _empty()
             continue
-
         rows = []
         for v in sym_data["values"]:
             rows.append({
@@ -144,15 +150,16 @@ def _fetch_binance_btc(timeframe: str, limit: int) -> pd.DataFrame:
         timeout=15,
     )
     raw = resp.json()
+    if not isinstance(raw, list) or not raw:
+        return _empty()
     rows = [{
         "Datetime": pd.to_datetime(int(k[0]), unit="ms", utc=True),
         "Open": k[1], "High": k[2], "Low": k[3], "Close": k[4], "Volume": k[5],
     } for k in raw]
-    return _clean_ohlcv(pd.DataFrame(rows).set_index("Datetime"))
+    return _clean_ohlcv(pd.DataFrame(rows).set_index("Datetime"), tail=limit)
 
 
 def _fetch_bybit_btc(timeframe: str, limit: int) -> pd.DataFrame:
-    """Secondary fallback for BTC 5M if Binance fails."""
     bybit_iv = {"4H": "240", "1H": "60", "15M": "15", "5M": "5"}.get(timeframe)
     if not bybit_iv:
         return _empty()
@@ -186,25 +193,25 @@ def _fetch_yfinance(ticker: str, timeframe: str, limit: int) -> pd.DataFrame:
 
 def _map_yahoo_ticker(symbol: str) -> str:
     s = symbol.upper()
+    if "BTC" in s or "BITCOIN" in s:
+        return "BTC-USD"
     if "XAU" in s:
         return "GC=F"
     if "EUR" in s:
         return "EURUSD=X"
     if "WTI" in s or "XTI" in s or "OIL" in s:
         return "CL=F"
-    if "BTC" in s or "BITCOIN" in s:
-        return "BTC-USD"
     return symbol
 
 
 def _fetch_with_fallback(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
-    """Fetches data for a single symbol: TwelveData → Binance → Bybit → Yahoo."""
+    """TwelveData (unless blocked) → Binance/Bybit for BTC → Yahoo."""
 
     api_key = (os.getenv("TWELVE_DATA_API_KEY") or "").strip()
     td_interval = TWELVEDATA_INTERVAL_MAP.get(timeframe)
 
     # 1. Twelve Data
-    if api_key and td_interval:
+    if api_key and td_interval and symbol not in TD_BLOCKED_SYMBOLS:
         try:
             url = "https://api.twelvedata.com/time_series"
             params = {
@@ -229,21 +236,27 @@ def _fetch_with_fallback(symbol: str, timeframe: str, limit: int) -> pd.DataFram
         except Exception as e:
             log.warning(f"TwelveData single fetch failed for {symbol} {timeframe}: {e}")
 
-    # 2. Binance (BTC only)
+    # 2. BTC via Binance → Bybit
     if "BTC" in symbol.upper() or "BITCOIN" in symbol.upper():
         try:
-            return _fetch_binance_btc(timeframe, limit)
+            df = _fetch_binance_btc(timeframe, limit)
+            if not df.empty:
+                return df
         except Exception as e:
             log.warning(f"Binance fallback failed for {symbol} {timeframe}: {e}")
         try:
-            return _fetch_bybit_btc(timeframe, limit)
+            df = _fetch_bybit_btc(timeframe, limit)
+            if not df.empty:
+                return df
         except Exception as e:
             log.warning(f"Bybit fallback failed for {symbol} {timeframe}: {e}")
 
-    # 3. Yahoo Finance
+    # 3. Yahoo fallback
     try:
         ticker = _map_yahoo_ticker(symbol)
-        return _fetch_yfinance(ticker, timeframe, limit)
+        df = _fetch_yfinance(ticker, timeframe, limit)
+        if not df.empty:
+            return df
     except Exception as e:
         log.warning(f"Yahoo fallback failed for {symbol} {timeframe}: {e}")
 
@@ -251,10 +264,6 @@ def _fetch_with_fallback(symbol: str, timeframe: str, limit: int) -> pd.DataFram
 
 
 def fetch_all_timeframes_batch():
-    """
-    Fetches all symbols for all timeframes.
-    Returns: dict[symbol][tf] = DataFrame
-    """
     symbols = [sym for _, sym in WATCHLIST]
     all_data = {}
 
@@ -270,9 +279,12 @@ def fetch_all_timeframes_batch():
         except Exception as e:
             log.warning(f"Batch fetch failed for {tf}: {e}")
 
-        if not batch_success:
-            log.info(f"Falling back to individual fetches for {tf}")
-            all_data[tf] = {sym: _fetch_with_fallback(sym, tf, 2000) for sym in symbols}
+        # For any symbol that is still empty from batch, do individual fallback
+        current = all_data.get(tf, {s: _empty() for s in symbols})
+        for sym in symbols:
+            if current.get(sym) is None or current[sym].empty:
+                current[sym] = _fetch_with_fallback(sym, tf, 2000)
+        all_data[tf] = current
 
         time.sleep(2)
 
