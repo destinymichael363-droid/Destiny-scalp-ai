@@ -6,7 +6,7 @@ import requests
 
 st.set_page_config(page_title="Destiny AI · Scalp", layout="wide")
 
-# ==================== UI (NO EXTRA SETTINGS) ====================
+# ==================== UI ====================
 st.title("SCALP — Chart")
 st.markdown("Select Timeframe")
 
@@ -19,13 +19,12 @@ tf = st.radio(
 )
 lookback = st.slider("Historical Lookback (Candles)", min_value=50, max_value=500, value=150)
 
-TF_MAP = {"5M": "5m", "15M": "15m", "1H": "1h", "4H": "4h"}
+TF_MAP = {"5M": "5m", "15M": "15m", "1H": "60", "4H": "240"}
 SYMBOL = "BTCUSDT"
 
 # ==================== CONSTANTS ====================
-# LTF constants (5M / 15M)
 PIVOT_LEN = 5
-INTERNAL_LOOKBACK = 14        # <-- Updated to 14 (balance swing) for 5M/15M
+INTERNAL_LOOKBACK = 14
 MAX_INTERNAL_OBS = 50
 OB_LOOKBACK = 20
 MIN_OB_ATR = 0.35
@@ -46,14 +45,10 @@ LIQ_SWING_LEN = 5
 EQUAL_TOL_ATR = 0.1
 LIQ_LINE_WIDTH = 2
 
-# HTF constants (1H / 4H)
-HTF_OB_SWING_LENGTH = 5
 HTF_OB_LOOKBACK = 20
 HTF_MAX_BULL_OBS = 3
 HTF_MAX_BEAR_OBS = 3
-PD_LOOKBACK = 100
 
-# Colors
 BULL_COLOR = "#089981"
 BEAR_COLOR = "#F23645"
 TREND_BULL = "#00C853"
@@ -62,43 +57,83 @@ EQH_COLOR = "#F23645"
 EQL_COLOR = "#089981"
 
 
-# ==================== DATA FETCH ====================
+# ==================== MULTI-EXCHANGE DATA FETCH ====================
 @st.cache_data(ttl=60)
 def fetch_ohlcv(symbol: str, interval: str, limit: int):
-    url = "https://api.binance.com/api/v3/klines"
-    rows = []
-    end_time = None
-    remaining = limit
-    while remaining > 0:
-        batch = min(remaining, 1000)
-        params = {"symbol": symbol.upper(), "interval": interval, "limit": batch}
-        if end_time is not None:
-            params["endTime"] = end_time
-        try:
-            r = requests.get(url, params=params, timeout=10)
-            r.raise_for_status()
+    errors = []
+
+    # --- 1) Binance ---
+    try:
+        r = requests.get(
+            "https://api.binance.com/api/v3/klines",
+            params={"symbol": symbol.upper(), "interval": interval, "limit": min(limit, 1000)},
+            timeout=10,
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        if r.status_code == 200:
             data = r.json()
-        except Exception:
-            break
-        if not data:
-            break
-        rows = data + rows
-        remaining -= len(data)
-        end_time = data[0][0] - 1
-    if not rows:
-        return pd.DataFrame()
-    df = pd.DataFrame(rows, columns=[
-        "timestamp", "open", "high", "low", "close", "volume",
-        "close_time", "qav", "num_trades", "taker_base", "taker_quote", "ignore"
-    ])
-    df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms")
-    for c in ["open", "high", "low", "close", "volume"]:
-        df[c] = pd.to_numeric(df[c], errors="coerce")
-    return (
-        df[["timestamp", "open", "high", "low", "close", "volume"]]
-        .dropna().drop_duplicates("timestamp").sort_values("timestamp")
-        .tail(limit).reset_index(drop=True)
-    )
+            if isinstance(data, list) and len(data) > 0:
+                df = pd.DataFrame(data, columns=[
+                    "timestamp", "open", "high", "low", "close", "volume",
+                    "close_time", "qav", "num_trades", "taker_base", "taker_quote", "ignore"
+                ])
+                df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms")
+                for c in ["open", "high", "low", "close", "volume"]:
+                    df[c] = pd.to_numeric(df[c], errors="coerce")
+                return df[["timestamp", "open", "high", "low", "close", "volume"]].dropna().tail(limit).reset_index(drop=True)
+        errors.append(f"Binance HTTP {r.status_code}: {r.text[:120]}")
+    except Exception as e:
+        errors.append(f"Binance ex: {e}")
+
+    # --- 2) Bybit ---
+    try:
+        bybit_interval = {"5m": "5", "15m": "15", "60": "60", "240": "240"}.get(interval, interval)
+        r = requests.get(
+            "https://api.bybit.com/v5/market/kline",
+            params={"category": "spot", "symbol": symbol.upper(), "interval": bybit_interval, "limit": min(limit, 1000)},
+            timeout=10,
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        if r.status_code == 200:
+            j = r.json()
+            rows = j.get("result", {}).get("list", [])
+            if rows:
+                rows = sorted(rows, key=lambda x: int(x[0]))
+                df = pd.DataFrame(rows, columns=["timestamp", "open", "high", "low", "close", "volume", "turnover"])
+                df["timestamp"] = pd.to_datetime(df["timestamp"].astype(float).astype(int), unit="ms")
+                for c in ["open", "high", "low", "close", "volume"]:
+                    df[c] = pd.to_numeric(df[c], errors="coerce")
+                return df[["timestamp", "open", "high", "low", "close", "volume"]].dropna().tail(limit).reset_index(drop=True)
+        errors.append(f"Bybit HTTP {r.status_code}: {r.text[:120]}")
+    except Exception as e:
+        errors.append(f"Bybit ex: {e}")
+
+    # --- 3) OKX ---
+    try:
+        okx_bar = {"5m": "5m", "15m": "15m", "60": "1H", "240": "4H"}.get(interval, "15m")
+        okx_sym = symbol.upper().replace("USDT", "-USDT")
+        r = requests.get(
+            "https://www.okx.com/api/v5/market/candles",
+            params={"instId": okx_sym, "bar": okx_bar, "limit": min(limit, 300)},
+            timeout=10,
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        if r.status_code == 200:
+            j = r.json()
+            rows = j.get("data", [])
+            if rows:
+                rows = sorted(rows, key=lambda x: int(x[0]))
+                df = pd.DataFrame(rows, columns=["timestamp", "open", "high", "low", "close", "volume", "volCcy", "volCcyQuote", "confirm"])
+                df["timestamp"] = pd.to_datetime(df["timestamp"].astype(float).astype(int), unit="ms")
+                for c in ["open", "high", "low", "close", "volume"]:
+                    df[c] = pd.to_numeric(df[c], errors="coerce")
+                return df[["timestamp", "open", "high", "low", "close", "volume"]].dropna().tail(limit).reset_index(drop=True)
+        errors.append(f"OKX HTTP {r.status_code}: {r.text[:120]}")
+    except Exception as e:
+        errors.append(f"OKX ex: {e}")
+
+    st.error("All data sources failed:\n" + "\n".join(errors))
+    return pd.DataFrame()
 
 
 # ==================== HELPERS ====================
@@ -111,7 +146,6 @@ def calc_atr(df, length=ATR_LEN):
     ], axis=1).max(axis=1)
     return tr.rolling(length).mean().bfill().values
 
-
 def pivot_high(arr, left, right):
     n = len(arr)
     out = np.full(n, np.nan)
@@ -120,7 +154,6 @@ def pivot_high(arr, left, right):
         if arr[i] == np.max(w):
             out[i + right] = arr[i]
     return out
-
 
 def pivot_low(arr, left, right):
     n = len(arr)
@@ -132,7 +165,7 @@ def pivot_low(arr, left, right):
     return out
 
 
-# ==================== LTF: BOS / TREND / LIQUIDITY / INTERNAL OB / OB+FVG ====================
+# ==================== LTF ENGINE ====================
 def detect_bos(df, pivot_len=PIVOT_LEN):
     highs, lows, closes = df["high"].values, df["low"].values, df["close"].values
     n = len(df)
@@ -149,16 +182,14 @@ def detect_bos(df, pivot_len=PIVOT_LEN):
             last_sh = sh[i]; last_sh_bar = i - pivot_len; sh_broken = False
         if not np.isnan(sl[i]):
             last_sl = sl[i]; last_sl_bar = i - pivot_len; sl_broken = False
-        if i > 0 and not np.isnan(last_sh) and not sh_broken:
-            if closes[i - 1] <= last_sh < closes[i]:
-                bull_bos[i] = True; sh_broken = True
-                if last_sh_bar is not None:
-                    bos_lines.append((last_sh_bar, i, last_sh, True))
-        if i > 0 and not np.isnan(last_sl) and not sl_broken:
-            if closes[i - 1] >= last_sl > closes[i]:
-                bear_bos[i] = True; sl_broken = True
-                if last_sl_bar is not None:
-                    bos_lines.append((last_sl_bar, i, last_sl, False))
+        if i > 0 and not np.isnan(last_sh) and not sh_broken and closes[i - 1] <= last_sh < closes[i]:
+            bull_bos[i] = True; sh_broken = True
+            if last_sh_bar is not None:
+                bos_lines.append((last_sh_bar, i, last_sh, True))
+        if i > 0 and not np.isnan(last_sl) and not sl_broken and closes[i - 1] >= last_sl > closes[i]:
+            bear_bos[i] = True; sl_broken = True
+            if last_sl_bar is not None:
+                bos_lines.append((last_sl_bar, i, last_sl, False))
     return bull_bos, bear_bos, bos_lines
 
 
@@ -186,8 +217,7 @@ def compute_dominant_trend(df, is_one_hour=False):
         if not np.isnan(tl[i]):
             prev_l, prev_l_bar = latest_l, latest_l_bar
             latest_l, latest_l_bar = tl[i], i - dom_len
-        vals = [prev_h, latest_h, prev_l, latest_l]
-        if any(np.isnan(vals)):
+        if any(np.isnan([prev_h, latest_h, prev_l, latest_l])):
             bull_struct = bear_struct = False
         else:
             bull_struct = latest_h > prev_h and latest_l > prev_l
@@ -238,21 +268,15 @@ def compute_liquidity(df, atr):
             pb = i - LIQ_SWING_LEN
             tol = atr[pb] * EQUAL_TOL_ATR if pb < len(atr) and not np.isnan(atr[pb]) else 0
             if not np.isnan(prior_hi) and prior_hi_bar is not None and abs(ph[i] - prior_hi) <= tol:
-                levels.append({
-                    "price": (ph[i] + prior_hi) / 2, "dir": 1,
-                    "pivot_bar": pb, "start_bar": prior_hi_bar,
-                    "swept": False, "removed": False, "sweep_bar": None
-                })
+                levels.append({"price": (ph[i] + prior_hi) / 2, "dir": 1, "pivot_bar": pb,
+                               "start_bar": prior_hi_bar, "swept": False, "removed": False, "sweep_bar": None})
             prior_hi = ph[i]; prior_hi_bar = pb
         if not np.isnan(pl[i]):
             pb = i - LIQ_SWING_LEN
             tol = atr[pb] * EQUAL_TOL_ATR if pb < len(atr) and not np.isnan(atr[pb]) else 0
             if not np.isnan(prior_lo) and prior_lo_bar is not None and abs(pl[i] - prior_lo) <= tol:
-                levels.append({
-                    "price": (pl[i] + prior_lo) / 2, "dir": -1,
-                    "pivot_bar": pb, "start_bar": prior_lo_bar,
-                    "swept": False, "removed": False, "sweep_bar": None
-                })
+                levels.append({"price": (pl[i] + prior_lo) / 2, "dir": -1, "pivot_bar": pb,
+                               "start_bar": prior_lo_bar, "swept": False, "removed": False, "sweep_bar": None})
             prior_lo = pl[i]; prior_lo_bar = pb
 
     bsl_sweep = np.zeros(n, bool)
@@ -276,20 +300,13 @@ def compute_liquidity(df, atr):
     return levels, bsl_sweep, ssl_sweep
 
 
-def compute_internal_obs(df, atr, avg_vol, is_supported):
-    """
-    Internal OB uses seeingLookback = 14 (balance swing) strictly:
-    - Internal pivots are 14-bar highs/lows
-    - Source opposing candle searched within 14 bars
-    - Displacement requires body >= 0.8 ATR and close strength >= 0.65 and volume >= 1.5x avg
-    """
+def compute_internal_obs(df, atr, avg_vol):
     opens, highs, lows, closes, vols = (
         df["open"].values, df["high"].values, df["low"].values,
         df["close"].values, df["volume"].values
     )
     n = len(df)
-    SB = INTERNAL_LOOKBACK  # 14
-
+    SB = INTERNAL_LOOKBACK
     internal_sw_hi = pivot_high(highs, SB, SB)
     internal_sw_lo = pivot_low(lows, SB, SB)
 
@@ -303,14 +320,12 @@ def compute_internal_obs(df, atr, avg_vol, is_supported):
         if not np.isnan(internal_sw_lo[i]):
             last_sl = internal_sw_lo[i]; sl_broken = False
 
-        # Bullish internal BOS
-        if is_supported and i > 0 and not sh_broken and not np.isnan(last_sh) and closes[i - 1] <= last_sh < closes[i]:
+        if i > 0 and not sh_broken and not np.isnan(last_sh) and closes[i - 1] <= last_sh < closes[i]:
             sh_broken = True
             disp = None
             for k in range(min(DISPLACEMENT_SEARCH + 1, i + 1)):
                 idx = i - k
-                span = highs[idx] - lows[idx]
-                body = closes[idx] - opens[idx]
+                span = highs[idx] - lows[idx]; body = closes[idx] - opens[idx]
                 if closes[idx] > opens[idx] and span > 0 and body >= atr[idx] * MIN_DISPLACEMENT_ATR \
                         and (closes[idx] - lows[idx]) / span >= MIN_CLOSE_LOC \
                         and vols[idx] >= avg_vol[idx] * MIN_FVG_VOL_RATIO:
@@ -322,19 +337,15 @@ def compute_internal_obs(df, atr, avg_vol, is_supported):
                     src = j; break
             if src is not None:
                 idx = i - src
-                internal_obs.append({
-                    "top": highs[idx], "bottom": lows[idx], "dir": 1,
-                    "start_bar": idx, "removed": False
-                })
+                internal_obs.append({"top": highs[idx], "bottom": lows[idx], "dir": 1,
+                                     "start_bar": idx, "removed": False})
 
-        # Bearish internal BOS
-        if is_supported and i > 0 and not sl_broken and not np.isnan(last_sl) and closes[i - 1] >= last_sl > closes[i]:
+        if i > 0 and not sl_broken and not np.isnan(last_sl) and closes[i - 1] >= last_sl > closes[i]:
             sl_broken = True
             disp = None
             for k in range(min(DISPLACEMENT_SEARCH + 1, i + 1)):
                 idx = i - k
-                span = highs[idx] - lows[idx]
-                body = opens[idx] - closes[idx]
+                span = highs[idx] - lows[idx]; body = opens[idx] - closes[idx]
                 if closes[idx] < opens[idx] and span > 0 and body >= atr[idx] * MIN_DISPLACEMENT_ATR \
                         and (highs[idx] - closes[idx]) / span >= MIN_CLOSE_LOC \
                         and vols[idx] >= avg_vol[idx] * MIN_FVG_VOL_RATIO:
@@ -346,12 +357,9 @@ def compute_internal_obs(df, atr, avg_vol, is_supported):
                     src = j; break
             if src is not None:
                 idx = i - src
-                internal_obs.append({
-                    "top": highs[idx], "bottom": lows[idx], "dir": -1,
-                    "start_bar": idx, "removed": False
-                })
+                internal_obs.append({"top": highs[idx], "bottom": lows[idx], "dir": -1,
+                                     "start_bar": idx, "removed": False})
 
-        # Strict invalidation of internal OBs
         for ob in internal_obs:
             if ob["removed"]:
                 continue
@@ -359,24 +367,20 @@ def compute_internal_obs(df, atr, avg_vol, is_supported):
                 ob["removed"] = True
 
     active = [ob for ob in internal_obs if not ob["removed"]]
-    if len(active) > MAX_INTERNAL_OBS:
-        active = active[-MAX_INTERNAL_OBS:]
-    return active
+    return active[-MAX_INTERNAL_OBS:]
 
 
-def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep, is_supported):
+def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep):
     opens, highs, lows, closes, vols = (
         df["open"].values, df["high"].values, df["low"].values,
         df["close"].values, df["volume"].values
     )
     n = len(df)
     zones = []
-    bull_pending = None
-    bear_pending = None
+    bull_pending = None; bear_pending = None
     bsl_ob_pending = False; bsl_ob_bar = None
     ssl_ob_pending = False; ssl_ob_bar = None
-    new_bull_setup_idx = []
-    new_bear_setup_idx = []
+    new_bull_setup_idx = []; new_bear_setup_idx = []
 
     for i in range(n):
         if bsl_sweep[i]:
@@ -390,14 +394,12 @@ def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep, is
         if ssl_ob_pending and ssl_ob_bar is not None and i - ssl_ob_bar > SWEEP_OB_EXPIRY:
             ssl_ob_pending = False
 
-        # BULLISH BOS
         if bull_bos[i]:
             bull_pending = None
             disp = None
             for k in range(min(DISPLACEMENT_SEARCH + 1, i + 1)):
                 idx = i - k
-                span = highs[idx] - lows[idx]
-                body = closes[idx] - opens[idx]
+                span = highs[idx] - lows[idx]; body = closes[idx] - opens[idx]
                 if closes[idx] > opens[idx] and span > 0 and body >= atr[idx] * MIN_DISPLACEMENT_ATR \
                         and (closes[idx] - lows[idx]) / span >= MIN_CLOSE_LOC:
                     disp = k; break
@@ -414,44 +416,36 @@ def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep, is
                 for k in range(min(FVG_SEARCH_BARS + 1, i)):
                     if k >= ob_off or i - (k + 2) < 0:
                         break
-                    idx_mid = i - (k + 1)
-                    idx_old = i - (k + 2)
+                    idx_mid = i - (k + 1); idx_old = i - (k + 2)
                     vol_pass = vols[idx_mid] >= avg_vol[idx_mid] * MIN_FVG_VOL_RATIO
-                    gap = lows[i - k] - highs[i - (k + 2)]
-                    if vol_pass and gap >= atr[i - k] * MIN_FVG_ATR and gap > 0 and lows[i - k] > highs[i - (k + 2)]:
+                    gap = lows[i - k] - highs[idx_old]
+                    if vol_pass and gap >= atr[i - k] * MIN_FVG_ATR and gap > 0 and lows[i - k] > highs[idx_old]:
                         fvg_lo, fvg_hi = highs[idx_old], lows[i - k]
                         if max(cand_lo, fvg_lo) < min(cand_hi, fvg_hi):
                             matched = (fvg_lo, fvg_hi, i - k)
                             break
                 sweep_qual = ssl_ob_pending and ssl_ob_bar is not None and i > ssl_ob_bar
                 if matched:
-                    zones.append({
-                        "dir": 1, "ob_top": cand_hi, "ob_bottom": cand_lo,
-                        "ob_start": ob_idx, "fvg_top": matched[1], "fvg_bottom": matched[0],
-                        "fvg_start": matched[2], "has_fvg": True, "removed": False
-                    })
+                    zones.append({"dir": 1, "ob_top": cand_hi, "ob_bottom": cand_lo, "ob_start": ob_idx,
+                                  "fvg_top": matched[1], "fvg_bottom": matched[0], "fvg_start": matched[2],
+                                  "has_fvg": True, "removed": False})
                     new_bull_setup_idx.append(i)
-                    if sweep_qual:
-                        ssl_ob_pending = False; ssl_ob_bar = None
+                    if sweep_qual: ssl_ob_pending = False; ssl_ob_bar = None
                 elif sweep_qual:
-                    zones.append({
-                        "dir": 1, "ob_top": cand_hi, "ob_bottom": cand_lo,
-                        "ob_start": ob_idx, "fvg_top": None, "fvg_bottom": None,
-                        "fvg_start": None, "has_fvg": False, "removed": False
-                    })
+                    zones.append({"dir": 1, "ob_top": cand_hi, "ob_bottom": cand_lo, "ob_start": ob_idx,
+                                  "fvg_top": None, "fvg_bottom": None, "fvg_start": None,
+                                  "has_fvg": False, "removed": False})
                     new_bull_setup_idx.append(i)
                     ssl_ob_pending = False; ssl_ob_bar = None
                 else:
                     bull_pending = {"top": cand_hi, "bottom": cand_lo, "start": ob_idx, "since": i}
 
-        # BEARISH BOS
         if bear_bos[i]:
             bear_pending = None
             disp = None
             for k in range(min(DISPLACEMENT_SEARCH + 1, i + 1)):
                 idx = i - k
-                span = highs[idx] - lows[idx]
-                body = opens[idx] - closes[idx]
+                span = highs[idx] - lows[idx]; body = opens[idx] - closes[idx]
                 if closes[idx] < opens[idx] and span > 0 and body >= atr[idx] * MIN_DISPLACEMENT_ATR \
                         and (highs[idx] - closes[idx]) / span >= MIN_CLOSE_LOC:
                     disp = k; break
@@ -468,37 +462,30 @@ def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep, is
                 for k in range(min(FVG_SEARCH_BARS + 1, i)):
                     if k >= ob_off or i - (k + 2) < 0:
                         break
-                    idx_mid = i - (k + 1)
-                    idx_old = i - (k + 2)
+                    idx_mid = i - (k + 1); idx_old = i - (k + 2)
                     vol_pass = vols[idx_mid] >= avg_vol[idx_mid] * MIN_FVG_VOL_RATIO
-                    gap = lows[i - (k + 2)] - highs[i - k]
-                    if vol_pass and gap >= atr[i - k] * MIN_FVG_ATR and gap > 0 and highs[i - k] < lows[i - (k + 2)]:
+                    gap = lows[idx_old] - highs[i - k]
+                    if vol_pass and gap >= atr[i - k] * MIN_FVG_ATR and gap > 0 and highs[i - k] < lows[idx_old]:
                         fvg_lo, fvg_hi = highs[i - k], lows[idx_old]
                         if max(cand_lo, fvg_lo) < min(cand_hi, fvg_hi):
                             matched = (fvg_lo, fvg_hi, i - k)
                             break
                 sweep_qual = bsl_ob_pending and bsl_ob_bar is not None and i > bsl_ob_bar
                 if matched:
-                    zones.append({
-                        "dir": -1, "ob_top": cand_hi, "ob_bottom": cand_lo,
-                        "ob_start": ob_idx, "fvg_top": matched[1], "fvg_bottom": matched[0],
-                        "fvg_start": matched[2], "has_fvg": True, "removed": False
-                    })
+                    zones.append({"dir": -1, "ob_top": cand_hi, "ob_bottom": cand_lo, "ob_start": ob_idx,
+                                  "fvg_top": matched[1], "fvg_bottom": matched[0], "fvg_start": matched[2],
+                                  "has_fvg": True, "removed": False})
                     new_bear_setup_idx.append(i)
-                    if sweep_qual:
-                        bsl_ob_pending = False; bsl_ob_bar = None
+                    if sweep_qual: bsl_ob_pending = False; bsl_ob_bar = None
                 elif sweep_qual:
-                    zones.append({
-                        "dir": -1, "ob_top": cand_hi, "ob_bottom": cand_lo,
-                        "ob_start": ob_idx, "fvg_top": None, "fvg_bottom": None,
-                        "fvg_start": None, "has_fvg": False, "removed": False
-                    })
+                    zones.append({"dir": -1, "ob_top": cand_hi, "ob_bottom": cand_lo, "ob_start": ob_idx,
+                                  "fvg_top": None, "fvg_bottom": None, "fvg_start": None,
+                                  "has_fvg": False, "removed": False})
                     new_bear_setup_idx.append(i)
                     bsl_ob_pending = False; bsl_ob_bar = None
                 else:
                     bear_pending = {"top": cand_hi, "bottom": cand_lo, "start": ob_idx, "since": i}
 
-        # Post-BOS pending FVG
         if bull_pending is not None:
             if i - bull_pending["since"] > FVG_SEARCH_BARS:
                 bull_pending = None
@@ -508,11 +495,9 @@ def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep, is
                 if vol_pass and gap >= atr[i] * MIN_FVG_ATR and lows[i] > highs[i - 2]:
                     fvg_lo, fvg_hi = highs[i - 2], lows[i]
                     if max(bull_pending["bottom"], fvg_lo) < min(bull_pending["top"], fvg_hi):
-                        zones.append({
-                            "dir": 1, "ob_top": bull_pending["top"], "ob_bottom": bull_pending["bottom"],
-                            "ob_start": bull_pending["start"], "fvg_top": fvg_hi, "fvg_bottom": fvg_lo,
-                            "fvg_start": i, "has_fvg": True, "removed": False
-                        })
+                        zones.append({"dir": 1, "ob_top": bull_pending["top"], "ob_bottom": bull_pending["bottom"],
+                                      "ob_start": bull_pending["start"], "fvg_top": fvg_hi, "fvg_bottom": fvg_lo,
+                                      "fvg_start": i, "has_fvg": True, "removed": False})
                         new_bull_setup_idx.append(i)
                         bull_pending = None
 
@@ -525,45 +510,34 @@ def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep, is
                 if vol_pass and gap >= atr[i] * MIN_FVG_ATR and highs[i] < lows[i - 2]:
                     fvg_lo, fvg_hi = highs[i], lows[i - 2]
                     if max(bear_pending["bottom"], fvg_lo) < min(bear_pending["top"], fvg_hi):
-                        zones.append({
-                            "dir": -1, "ob_top": bear_pending["top"], "ob_bottom": bear_pending["bottom"],
-                            "ob_start": bear_pending["start"], "fvg_top": fvg_hi, "fvg_bottom": fvg_lo,
-                            "fvg_start": i, "has_fvg": True, "removed": False
-                        })
+                        zones.append({"dir": -1, "ob_top": bear_pending["top"], "ob_bottom": bear_pending["bottom"],
+                                      "ob_start": bear_pending["start"], "fvg_top": fvg_hi, "fvg_bottom": fvg_lo,
+                                      "fvg_start": i, "has_fvg": True, "removed": False})
                         new_bear_setup_idx.append(i)
                         bear_pending = None
 
-        # STRICT paired invalidation
         for z in zones:
             if z["removed"]:
                 continue
             ob_invalid = (closes[i] < z["ob_bottom"]) if z["dir"] == 1 else (closes[i] > z["ob_top"])
-            fvg_invalid = False
-            if z["has_fvg"]:
-                fvg_invalid = (closes[i] < z["fvg_bottom"]) if z["dir"] == 1 else (closes[i] > z["fvg_top"])
+            fvg_invalid = z["has_fvg"] and ((closes[i] < z["fvg_bottom"]) if z["dir"] == 1 else (closes[i] > z["fvg_top"]))
             if ob_invalid or fvg_invalid:
                 z["removed"] = True
 
     active = [z for z in zones if not z["removed"]]
-    if len(active) > MAX_HIST_SETUPS:
-        active = active[-MAX_HIST_SETUPS:]
-    return active, new_bull_setup_idx, new_bear_setup_idx
+    return active[-MAX_HIST_SETUPS:], new_bull_setup_idx, new_bear_setup_idx
 
 
-# ==================== HTF ENGINE (1H / 4H) ====================
+# ==================== HTF ENGINE ====================
 def compute_htf_ob_bb(df, bull_bos, bear_bos, atr):
-    opens, highs, lows, closes = (
-        df["open"].values, df["high"].values, df["low"].values, df["close"].values
-    )
+    opens, highs, lows, closes = df["open"].values, df["high"].values, df["low"].values, df["close"].values
     n = len(df)
     obs = []
     for i in range(n):
         if bull_bos[i]:
             disp = None
             for k in range(min(9, i + 1)):
-                idx = i - k
-                span = highs[idx] - lows[idx]
-                body = closes[idx] - opens[idx]
+                idx = i - k; span = highs[idx] - lows[idx]; body = closes[idx] - opens[idx]
                 if span > 0 and body >= atr[idx] * MIN_DISPLACEMENT_ATR and (closes[idx] - lows[idx]) / span >= MIN_CLOSE_LOC:
                     disp = k; break
             ob_off = None
@@ -576,13 +550,10 @@ def compute_htf_ob_bb(df, bull_bos, bear_bos, atr):
                 idx = i - ob_off
                 obs.append({"type": "Bullish OB", "dir": 1, "top": highs[idx], "bottom": lows[idx],
                             "start": idx, "isBreaker": False})
-
         if bear_bos[i]:
             disp = None
             for k in range(min(9, i + 1)):
-                idx = i - k
-                span = highs[idx] - lows[idx]
-                body = opens[idx] - closes[idx]
+                idx = i - k; span = highs[idx] - lows[idx]; body = opens[idx] - closes[idx]
                 if span > 0 and body >= atr[idx] * MIN_DISPLACEMENT_ATR and (highs[idx] - closes[idx]) / span >= MIN_CLOSE_LOC:
                     disp = k; break
             ob_off = None
@@ -596,20 +567,16 @@ def compute_htf_ob_bb(df, bull_bos, bear_bos, atr):
                 obs.append({"type": "Bearish OB", "dir": -1, "top": highs[idx], "bottom": lows[idx],
                             "start": idx, "isBreaker": False})
 
-        # Strict OB -> BB flip & invalidation
         c = closes[i]
         next_obs = []
         for ob in obs:
             if not ob["isBreaker"]:
-                if ob["dir"] == 1 and c < ob["bottom"]:
+                flip_bear = ob["dir"] == 1 and c < ob["bottom"]
+                flip_bull = ob["dir"] == -1 and c > ob["top"]
+                if flip_bear or flip_bull:
                     ob["isBreaker"] = True
-                    ob["dir"] = -1
-                    ob["type"] = "Bearish BB"
-                    next_obs.append(ob)
-                elif ob["dir"] == -1 and c > ob["top"]:
-                    ob["isBreaker"] = True
-                    ob["dir"] = 1
-                    ob["type"] = "Bullish BB"
+                    ob["dir"] = 1 if flip_bull else -1
+                    ob["type"] = "Bullish BB" if flip_bull else "Bearish BB"
                     next_obs.append(ob)
                 elif (ob["dir"] == 1 and c < ob["bottom"]) or (ob["dir"] == -1 and c > ob["top"]):
                     continue
@@ -621,21 +588,17 @@ def compute_htf_ob_bb(df, bull_bos, bear_bos, atr):
                 next_obs.append(ob)
         obs = next_obs
 
-        # Limit max 3 each direction
         kept = []
         bull_cnt = bear_cnt = 0
         for ob in reversed(obs):
             if ob["dir"] == 1:
                 bull_cnt += 1
-                if bull_cnt > HTF_MAX_BULL_OBS:
-                    continue
+                if bull_cnt > HTF_MAX_BULL_OBS: continue
             else:
                 bear_cnt += 1
-                if bear_cnt > HTF_MAX_BEAR_OBS:
-                    continue
+                if bear_cnt > HTF_MAX_BEAR_OBS: continue
             kept.append(ob)
         obs = list(reversed(kept))
-
     return obs
 
 
@@ -648,7 +611,6 @@ if df.empty:
     st.stop()
 
 is_ltf = tf in ["5M", "15M"]
-is_htf = tf in ["1H", "4H"]
 is_one_hour = (tf == "1H")
 
 atr = calc_atr(df)
@@ -659,16 +621,12 @@ trend_dir, trend_lines = compute_dominant_trend(df, is_one_hour)
 liq_levels, bsl_sweep, ssl_sweep = compute_liquidity(df, atr)
 
 if is_ltf:
-    internal_obs = compute_internal_obs(df, atr, avg_vol, True)
-    zones, new_bull_idx, new_bear_idx = compute_zones(
-        df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep, True
-    )
+    internal_obs = compute_internal_obs(df, atr, avg_vol)
+    zones, new_bull_idx, new_bear_idx = compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep)
     htf_obs = []
 else:
     internal_obs = []
-    zones = []
-    new_bull_idx = []
-    new_bear_idx = []
+    zones, new_bull_idx, new_bear_idx = [], [], []
     htf_obs = compute_htf_ob_bb(df, bull_bos, bear_bos, atr)
 
 # ==================== PLOT ====================
@@ -682,129 +640,79 @@ fig.add_trace(go.Candlestick(
 end_x = df["timestamp"].iloc[-1]
 last_close = df["close"].iloc[-1]
 
-# BOS lines
 for b1, b2, lvl, is_bull in bos_lines:
-    fig.add_shape(type="line",
-                  x0=df["timestamp"].iloc[b1], x1=df["timestamp"].iloc[b2],
-                  y0=lvl, y1=lvl,
-                  line=dict(color=BULL_COLOR if is_bull else BEAR_COLOR, width=1))
+    fig.add_shape(type="line", x0=df["timestamp"].iloc[b1], x1=df["timestamp"].iloc[b2],
+                  y0=lvl, y1=lvl, line=dict(color=BULL_COLOR if is_bull else BEAR_COLOR, width=1))
 
-# Internal OBs (LTF only)
 for ob in internal_obs:
     col = BULL_COLOR if ob["dir"] == 1 else BEAR_COLOR
-    fig.add_shape(
-        type="rect",
-        x0=df["timestamp"].iloc[ob["start_bar"]], x1=end_x,
-        y0=ob["bottom"], y1=ob["top"],
-        fillcolor="rgba(8,153,129,0.12)" if ob["dir"] == 1 else "rgba(242,54,69,0.12)",
-        line=dict(color=col, width=1),
-    )
-    fig.add_annotation(
-        x=end_x, y=(ob["top"] + ob["bottom"]) / 2,
-        text="Internal Bull OB" if ob["dir"] == 1 else "Internal Bear OB",
-        showarrow=False, font=dict(color=col, size=9), xanchor="right"
-    )
+    fig.add_shape(type="rect", x0=df["timestamp"].iloc[ob["start_bar"]], x1=end_x,
+                  y0=ob["bottom"], y1=ob["top"],
+                  fillcolor="rgba(8,153,129,0.12)" if ob["dir"] == 1 else "rgba(242,54,69,0.12)",
+                  line=dict(color=col, width=1))
+    fig.add_annotation(x=end_x, y=(ob["top"] + ob["bottom"]) / 2,
+                       text="Internal Bull OB" if ob["dir"] == 1 else "Internal Bear OB",
+                       showarrow=False, font=dict(color=col, size=9), xanchor="right")
 
-# Paired OB + FVG zones (LTF only)
 for z in zones:
     col = BULL_COLOR if z["dir"] == 1 else BEAR_COLOR
     fill_ob = "rgba(8,153,129,0.15)" if z["dir"] == 1 else "rgba(242,54,69,0.15)"
-    fig.add_shape(
-        type="rect",
-        x0=df["timestamp"].iloc[z["ob_start"]], x1=end_x,
-        y0=z["ob_bottom"], y1=z["ob_top"],
-        fillcolor=fill_ob, line=dict(color=col, width=1.5),
-    )
-    fig.add_annotation(
-        x=end_x, y=(z["ob_top"] + z["ob_bottom"]) / 2,
-        text="Bullish OB" if z["dir"] == 1 else "Bearish OB",
-        showarrow=False, font=dict(color=col, size=10), xanchor="right"
-    )
+    fig.add_shape(type="rect", x0=df["timestamp"].iloc[z["ob_start"]], x1=end_x,
+                  y0=z["ob_bottom"], y1=z["ob_top"], fillcolor=fill_ob, line=dict(color=col, width=1.5))
+    fig.add_annotation(x=end_x, y=(z["ob_top"] + z["ob_bottom"]) / 2,
+                       text="Bullish OB" if z["dir"] == 1 else "Bearish OB",
+                       showarrow=False, font=dict(color=col, size=10), xanchor="right")
     if z["has_fvg"]:
         fill_fvg = "rgba(8,153,129,0.25)" if z["dir"] == 1 else "rgba(242,54,69,0.25)"
-        fig.add_shape(
-            type="rect",
-            x0=df["timestamp"].iloc[z["fvg_start"]], x1=end_x,
-            y0=z["fvg_bottom"], y1=z["fvg_top"],
-            fillcolor=fill_fvg, line=dict(color=col, width=1.5),
-        )
-        fig.add_annotation(
-            x=end_x, y=(z["fvg_top"] + z["fvg_bottom"]) / 2,
-            text="Bullish FVG" if z["dir"] == 1 else "Bearish FVG",
-            showarrow=False, font=dict(color=col, size=9), xanchor="right"
-        )
+        fig.add_shape(type="rect", x0=df["timestamp"].iloc[z["fvg_start"]], x1=end_x,
+                      y0=z["fvg_bottom"], y1=z["fvg_top"], fillcolor=fill_fvg, line=dict(color=col, width=1.5))
+        fig.add_annotation(x=end_x, y=(z["fvg_top"] + z["fvg_bottom"]) / 2,
+                           text="Bullish FVG" if z["dir"] == 1 else "Bearish FVG",
+                           showarrow=False, font=dict(color=col, size=9), xanchor="right")
 
-# HTF OB/BB (1H/4H only)
 for ob in htf_obs:
     col = BULL_COLOR if ob["dir"] == 1 else BEAR_COLOR
     fill = "rgba(8,153,129,0.15)" if ob["dir"] == 1 else "rgba(242,54,69,0.15)"
-    fig.add_shape(
-        type="rect",
-        x0=df["timestamp"].iloc[ob["start"]], x1=end_x,
-        y0=ob["bottom"], y1=ob["top"],
-        fillcolor=fill, line=dict(color=col, width=1.5, dash=None if not ob["isBreaker"] else "dot"),
-    )
-    fig.add_annotation(
-        x=end_x, y=(ob["top"] + ob["bottom"]) / 2,
-        text=ob["type"], showarrow=False,
-        font=dict(color=col, size=10), xanchor="right"
-    )
+    fig.add_shape(type="rect", x0=df["timestamp"].iloc[ob["start"]], x1=end_x,
+                  y0=ob["bottom"], y1=ob["top"], fillcolor=fill,
+                  line=dict(color=col, width=1.5, dash=None if not ob["isBreaker"] else "dot"))
+    fig.add_annotation(x=end_x, y=(ob["top"] + ob["bottom"]) / 2,
+                       text=ob["type"], showarrow=False, font=dict(color=col, size=10), xanchor="right")
 
-# Trendline
 for a_bar, b_bar, a_price, b_price, col in trend_lines[-1:]:
-    fig.add_shape(type="line",
-                  x0=df["timestamp"].iloc[a_bar], x1=df["timestamp"].iloc[b_bar],
-                  y0=a_price, y1=b_price,
-                  line=dict(color=col, width=3))
+    fig.add_shape(type="line", x0=df["timestamp"].iloc[a_bar], x1=df["timestamp"].iloc[b_bar],
+                  y0=a_price, y1=b_price, line=dict(color=col, width=3))
 
-# EQH / EQL width 2
 for lv in liq_levels:
-    if lv["removed"]:
-        continue
+    if lv["removed"]: continue
     col = EQH_COLOR if lv["dir"] == 1 else EQL_COLOR
     end_bar = lv["sweep_bar"] if lv["swept"] and lv["sweep_bar"] is not None else len(df) - 1
-    fig.add_shape(
-        type="line",
-        x0=df["timestamp"].iloc[lv["start_bar"]], x1=df["timestamp"].iloc[end_bar],
-        y0=lv["price"], y1=lv["price"],
-        line=dict(color=col, width=LIQ_LINE_WIDTH),
-    )
-    fig.add_annotation(
-        x=df["timestamp"].iloc[end_bar], y=lv["price"],
-        text="EQH / BSL" if lv["dir"] == 1 else "EQL / SSL",
-        showarrow=False, font=dict(color=col, size=9),
-        yshift=6 if lv["dir"] == 1 else -6,
-    )
+    fig.add_shape(type="line", x0=df["timestamp"].iloc[lv["start_bar"]], x1=df["timestamp"].iloc[end_bar],
+                  y0=lv["price"], y1=lv["price"], line=dict(color=col, width=LIQ_LINE_WIDTH))
+    fig.add_annotation(x=df["timestamp"].iloc[end_bar], y=lv["price"],
+                       text="EQH / BSL" if lv["dir"] == 1 else "EQL / SSL",
+                       showarrow=False, font=dict(color=col, size=9),
+                       yshift=6 if lv["dir"] == 1 else -6)
 
-# Setup labels
 for idx in new_bull_idx:
     if idx < len(df):
         align = "TREND ALIGNED" if trend_dir == 1 else ("COUNTERTREND" if trend_dir == -1 else "NEUTRAL TREND")
         col = TREND_BULL if trend_dir == 1 else (TREND_BEAR if trend_dir == -1 else "#888888")
-        fig.add_annotation(
-            x=df["timestamp"].iloc[idx], y=df["low"].iloc[idx],
-            text=f"BULL OB\n{align}", showarrow=True, arrowhead=2,
-            font=dict(color="white", size=9), bgcolor=col, yshift=-20
-        )
+        fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["low"].iloc[idx],
+                           text=f"BULL OB\n{align}", showarrow=True, arrowhead=2,
+                           font=dict(color="white", size=9), bgcolor=col, yshift=-20)
+
 for idx in new_bear_idx:
     if idx < len(df):
         align = "TREND ALIGNED" if trend_dir == -1 else ("COUNTERTREND" if trend_dir == 1 else "NEUTRAL TREND")
         col = TREND_BEAR if trend_dir == -1 else (TREND_BULL if trend_dir == 1 else "#888888")
-        fig.add_annotation(
-            x=df["timestamp"].iloc[idx], y=df["high"].iloc[idx],
-            text=f"BEAR OB\n{align}", showarrow=True, arrowhead=2,
-            font=dict(color="white", size=9), bgcolor=col, yshift=20
-        )
+        fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["high"].iloc[idx],
+                           text=f"BEAR OB\n{align}", showarrow=True, arrowhead=2,
+                           font=dict(color="white", size=9), bgcolor=col, yshift=20)
 
 fig.add_hline(y=last_close, line_color="#ef5350",
-              annotation_text=f"{last_close:.2f}",
-              annotation_position="top left")
+              annotation_text=f"{last_close:.2f}", annotation_position="top left")
 
-fig.update_layout(
-    template="plotly_dark",
-    xaxis_rangeslider_visible=False,
-    height=650,
-    margin=dict(l=10, r=10, t=30, b=10),
-    showlegend=False,
-)
+fig.update_layout(template="plotly_dark", xaxis_rangeslider_visible=False,
+                  height=650, margin=dict(l=10, r=10, t=30, b=10), showlegend=False)
 st.plotly_chart(fig, use_container_width=True)
