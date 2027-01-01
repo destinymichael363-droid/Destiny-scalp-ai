@@ -1,4 +1,4 @@
-Truee__ import annotations
+from __future__ import annotations
 
 import os
 
@@ -16,21 +16,20 @@ WATCHLIST = [
     ("Xtiusd",  "WTI/USD")
 ]
 
-POLL_INTERVAL_SEC = 300  # Run every 5 minutes to save daily API credits
+POLL_INTERVAL_SEC = 60
 
 # ============================================================
 # STRATEGY SETTINGS
 # ============================================================
-DEFAULT_RISK_PCT = 1.0  
-RR_TARGET = 5.0         # <--- UPDATED TO 1:5 AS REQUESTED
-SL_ATR_BUFFER = 0.5     
+DEFAULT_RISK_PCT = 1.0
+RR_TARGET = 5.0
+SL_ATR_BUFFER = 0.5
 
 USE_SESSION_FILTER = False
-SESSION_START_UTC = 7   
-SESSION_END_UTC = 16    
+SESSION_START_UTC = 7
+SESSION_END_UTC = 16
 
-MAX_SIGNALS = 50        
-POLL_INTERVAL_SEC = 60  
+MAX_SIGNALS = 50
 
 # ============================================================
 # DATABASE (SUPABASE)
