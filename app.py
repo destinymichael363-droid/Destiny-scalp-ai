@@ -173,11 +173,30 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
         row=1, col=1
     )
 
-    if CORE_OK:
-        df_htf = frames.get("1H")
-        if df_htf is None or df_htf.empty:
-            df_htf = frames.get("4H")
+    # -------- HTF P/D + HTF OB/BB only on 1H or 4H --------
+    if CORE_OK and selected_tf in ("1H", "4H") and analysis is not None:
+        # P/D zone
+        if analysis.pd_high is not None and analysis.pd_low is not None and analysis.pd_eq is not None:
+            fig.add_hrect(
+                y0=analysis.pd_eq, y1=analysis.pd_high,
+                fillcolor="rgba(242,54,69,0.12)",
+                line=dict(color="#F23645", width=1, dash="dot"),
+                row=1, col=1
+            )
+            fig.add_hrect(
+                y0=analysis.pd_low, y1=analysis.pd_eq,
+                fillcolor="rgba(8,153,129,0.12)",
+                line=dict(color="#089981", width=1, dash="dot"),
+                row=1, col=1
+            )
+            fig.add_hline(
+                y=analysis.pd_eq,
+                line=dict(color="orange", width=1.5),
+                row=1, col=1
+            )
 
+        # HTF OB/BB zones
+        df_htf = frames.get(selected_tf)
         if df_htf is not None and not df_htf.empty:
             zones_htf = detect_htf_zones(df_htf)
             for z in zones_htf:
@@ -195,24 +214,24 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
                     layer="below"
                 )
 
-        if selected_tf in ("15M", "5M") and analysis and analysis.setup_15m:
-            setup = analysis.setup_15m
-            box_height = abs(setup["ob_high"] - setup["ob_low"])
-            if box_height < (current_price * 0.002):
-                mid = (setup["ob_high"] + setup["ob_low"]) / 2
-                y0 = mid - (current_price * 0.001)
-                y1 = mid + (current_price * 0.001)
-            else:
-                y0 = setup["ob_low"]
-                y1 = setup["ob_high"]
+    # -------- LTF OB setup only on 15M / 5M --------
+    if CORE_OK and selected_tf in ("15M", "5M") and analysis and analysis.setup_15m:
+        setup = analysis.setup_15m
+        box_height = abs(setup["ob_high"] - setup["ob_low"])
+        if box_height < (current_price * 0.002):
+            mid = (setup["ob_high"] + setup["ob_low"]) / 2
+            y0 = mid - (current_price * 0.001)
+            y1 = mid + (current_price * 0.001)
+        else:
+            y0 = setup["ob_low"]
+            y1 = setup["ob_high"]
 
-            fig.add_hrect(
-                y0=y0,
-                y1=y1,
-                fillcolor="rgba(38,166,154,0.3)",
-                line=dict(color="#26a69a", width=2),
-                row=1, col=1
-            )
+        fig.add_hrect(
+            y0=y0, y1=y1,
+            fillcolor="rgba(38,166,154,0.3)",
+            line=dict(color="#26a69a", width=2),
+            row=1, col=1
+        )
 
     fig.update_layout(
         template="plotly_dark", height=750, xaxis_rangeslider_visible=False,
@@ -223,7 +242,6 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
     fig.update_yaxes(gridcolor="#1f2530", side="right", autorange=True, fixedrange=False)
 
     return fig
-
 # ============================================================
 # PAGE RENDERERS
 # ============================================================
