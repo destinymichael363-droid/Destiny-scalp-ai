@@ -10,12 +10,11 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# --- Working sidebar with clickable navigation ---
+# --- Sidebar navigation ---
 with st.sidebar:
     st.header("Destiny AI · Scalp")
     st.caption("Sidebar restored ✅")
     st.divider()
-
     page = st.radio(
         "Navigate",
         ["Chart", "Signals", "Worker", "Telegram", "Account", "Settings"],
@@ -24,23 +23,12 @@ with st.sidebar:
     )
     st.divider()
     st.caption("v1 · Destiny AI")
-# ==================== UI ====================
-st.title("SCALP — Chart")
-st.markdown("Select Timeframe")
 
-tf = st.radio(
-    "Select Timeframe",
-    ["15M", "5M", "1H", "4H"],
-    index=1,
-    horizontal=True,
-    label_visibility="collapsed",
-)
-lookback = st.slider("Historical Lookback (Candles)", min_value=50, max_value=500, value=150)
 
+# ==================== SHARED CONSTANTS ====================
 TF_MAP = {"5M": "5m", "15M": "15m", "1H": "60", "4H": "240"}
 SYMBOL = "BTCUSDT"
 
-# ==================== CONSTANTS ====================
 PIVOT_LEN = 5
 INTERNAL_LOOKBACK = 14
 MAX_INTERNAL_OBS = 50
@@ -84,7 +72,7 @@ DISCOUNT_COLOR = "rgba(8,153,129,0.10)"
 EQ_COLOR = "rgba(255,165,0,0.75)"
 
 
-# ==================== MULTI-EXCHANGE FETCH ====================
+# ==================== DATA + ENGINE FUNCTIONS ====================
 @st.cache_data(ttl=60)
 def fetch_ohlcv(symbol: str, interval: str, limit: int):
     errors = []
@@ -151,7 +139,6 @@ def fetch_ohlcv(symbol: str, interval: str, limit: int):
     return pd.DataFrame()
 
 
-# ==================== HELPERS ====================
 def calc_atr(df, length=ATR_LEN):
     prev_close = df["close"].shift(1)
     tr = pd.concat([
@@ -180,7 +167,6 @@ def pivot_low(arr, left, right):
     return out
 
 
-# ==================== LIQUIDITY (EQH/EQL + SWEEPS) ====================
 def compute_liquidity(df, atr):
     highs, lows, closes = df["high"].values, df["low"].values, df["close"].values
     n = len(df)
@@ -225,7 +211,6 @@ def compute_liquidity(df, atr):
     return levels, bsl_sweep, ssl_sweep
 
 
-# ==================== BOS / TREND ====================
 def detect_bos(df, pivot_len=PIVOT_LEN):
     highs, lows, closes = df["high"].values, df["low"].values, df["close"].values
     n = len(df)
@@ -305,7 +290,6 @@ def compute_dominant_trend(df, is_one_hour=False):
     return (0 if trendline_broken else trend_dir), trend_lines
 
 
-# ==================== INTERNAL OBs ====================
 def compute_internal_obs(df, atr, avg_vol):
     opens, highs, lows, closes, vols = (
         df["open"].values, df["high"].values, df["low"].values,
@@ -367,7 +351,6 @@ def compute_internal_obs(df, atr, avg_vol):
     return active[-MAX_INTERNAL_OBS:]
 
 
-# ==================== OB + FVG ZONES ====================
 def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep):
     opens, highs, lows, closes, vols = (
         df["open"].values, df["high"].values, df["low"].values,
@@ -509,7 +492,6 @@ def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep):
     return active[-MAX_HIST_SETUPS:], new_bull_setup_idx, new_bear_setup_idx
 
 
-# ==================== HTF OB/BB ====================
 def compute_htf_ob_bb(df, bull_bos, bear_bos, atr):
     opens, highs, lows, closes = df["open"].values, df["high"].values, df["low"].values, df["close"].values
     n = len(df)
@@ -581,30 +563,19 @@ def compute_htf_ob_bb(df, bull_bos, bear_bos, atr):
     return obs
 
 
-# ==================== MTF GATING (Rules 1–8) ====================
 def compute_htf_context_on_ltf(df_ltf, htf_interval):
-    """
-    Fetch HTF data, compute P/D equilibrium & HTF OB/BBs, and map onto LTF bars.
-    Returns per-LTF-bar arrays: zone ('premium'/'discount'/'eq'), htf_bull_confluence, htf_bear_confluence.
-    """
     htf_df = fetch_ohlcv(SYMBOL, htf_interval, 300)
     if htf_df.empty or len(htf_df) < 20:
         n = len(df_ltf)
         return np.array(["eq"] * n), np.zeros(n, bool), np.zeros(n, bool)
-
     htf_atr = calc_atr(htf_df)
     htf_bb, htf_sb, _ = detect_bos(htf_df)
     htf_obs = compute_htf_ob_bb(htf_df, htf_bb, htf_sb, htf_atr)
-
     pd_high_series = htf_df["high"].rolling(PD_LOOKBACK, min_periods=20).max().values
     pd_low_series = htf_df["low"].rolling(PD_LOOKBACK, min_periods=20).min().values
     htf_times = htf_df["timestamp"].values
     htf_closes = htf_df["close"].values
-
-    # For each HTF bar compute zone & whether an HTF Bull/Bear OB or BB overlaps the current price in correct zone
-    htf_zone = []
-    htf_bull_conf = []
-    htf_bear_conf = []
+    htf_zone = []; htf_bull_conf = []; htf_bear_conf = []
     for i in range(len(htf_df)):
         if np.isnan(pd_high_series[i]) or np.isnan(pd_low_series[i]):
             htf_zone.append("eq"); htf_bull_conf.append(False); htf_bear_conf.append(False); continue
@@ -612,21 +583,12 @@ def compute_htf_context_on_ltf(df_ltf, htf_interval):
         price = htf_closes[i]
         zone = "premium" if price > eq else ("discount" if price < eq else "eq")
         htf_zone.append(zone)
-
-        # Active HTF zones at bar i: any obs with start <= i still alive (approximate: use htf_obs final set)
         bull_conf = any(ob["dir"] == 1 and ob["start"] <= i and ob["bottom"] <= price <= ob["top"] for ob in htf_obs)
         bear_conf = any(ob["dir"] == -1 and ob["start"] <= i and ob["bottom"] <= price <= ob["top"] for ob in htf_obs)
-        htf_bull_conf.append(bull_conf)
-        htf_bear_conf.append(bear_conf)
-
-    # Map HTF bars to LTF bars via merge_asof (most recent HTF bar <= LTF bar)
+        htf_bull_conf.append(bull_conf); htf_bear_conf.append(bear_conf)
     ltf_times = df_ltf["timestamp"].values
-    htf_df2 = pd.DataFrame({
-        "timestamp": pd.to_datetime(htf_times),
-        "zone": htf_zone,
-        "bull_conf": htf_bull_conf,
-        "bear_conf": htf_bear_conf,
-    })
+    htf_df2 = pd.DataFrame({"timestamp": pd.to_datetime(htf_times), "zone": htf_zone,
+                            "bull_conf": htf_bull_conf, "bear_conf": htf_bear_conf})
     ltf_df2 = pd.DataFrame({"timestamp": pd.to_datetime(ltf_times)})
     merged = pd.merge_asof(ltf_df2.sort_values("timestamp"), htf_df2.sort_values("timestamp"),
                            on="timestamp", direction="backward")
@@ -634,185 +596,216 @@ def compute_htf_context_on_ltf(df_ltf, htf_interval):
     return merged["zone"].values, merged["bull_conf"].values.astype(bool), merged["bear_conf"].values.astype(bool)
 
 
-# ==================== MAIN ====================
-interval = TF_MAP[tf]
-df = fetch_ohlcv(SYMBOL, interval, lookback)
-if df.empty:
-    st.error(f"No candles returned for {tf}.")
-    st.stop()
+# ==================== PAGE: CHART ====================
+def render_chart():
+    st.title("SCALP — Chart")
+    st.markdown("Select Timeframe")
+    tf = st.radio("Select Timeframe", ["15M", "5M", "1H", "4H"], index=1, horizontal=True, label_visibility="collapsed")
+    lookback = st.slider("Historical Lookback (Candles)", min_value=50, max_value=500, value=150)
 
-is_ltf = tf in ["5M", "15M"]
-is_htf = tf in ["1H", "4H"]
-is_one_hour = (tf == "1H")
+    interval = TF_MAP[tf]
+    df = fetch_ohlcv(SYMBOL, interval, lookback)
+    if df.empty:
+        st.error(f"No candles returned for {tf}.")
+        return
 
-atr = calc_atr(df)
-avg_vol = pd.Series(df["volume"].values).rolling(VOL_LEN).mean().bfill().values
-bull_bos, bear_bos, bos_lines = detect_bos(df)
-trend_dir, trend_lines = compute_dominant_trend(df, is_one_hour)
-liq_levels, bsl_sweep, ssl_sweep = compute_liquidity(df, atr)
+    is_ltf = tf in ["5M", "15M"]
+    is_htf = tf in ["1H", "4H"]
+    is_one_hour = (tf == "1H")
 
-if is_ltf:
-    internal_obs = compute_internal_obs(df, atr, avg_vol)
-    zones, new_bull_idx, new_bear_idx = compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep)
-    htf_obs = []
-    # MTF Gating: project HTF (1H) context onto LTF bars
-    htf_zone_arr, htf_bull_conf_arr, htf_bear_conf_arr = compute_htf_context_on_ltf(df, "60")
-    # Apply rules to LTF setups
-    validated_long_idx = []
-    validated_short_idx = []
-    blocked_long_idx = []
-    blocked_short_idx = []
-    for idx in new_bull_idx:
-        if idx >= len(df): continue
-        in_discount = (htf_zone_arr[idx] == "discount")
-        conf = htf_bull_conf_arr[idx]
-        if in_discount:
-            validated_long_idx.append((idx, conf))
-        else:
-            blocked_long_idx.append(idx)
-    for idx in new_bear_idx:
-        if idx >= len(df): continue
-        in_premium = (htf_zone_arr[idx] == "premium")
-        conf = htf_bear_conf_arr[idx]
-        if in_premium:
-            validated_short_idx.append((idx, conf))
-        else:
-            blocked_short_idx.append(idx)
-else:
-    internal_obs = []
-    zones, new_bull_idx, new_bear_idx = [], [], []
-    htf_obs = compute_htf_ob_bb(df, bull_bos, bear_bos, atr)
-    validated_long_idx = []; validated_short_idx = []
-    blocked_long_idx = []; blocked_short_idx = []
-    htf_zone_arr = np.array(["eq"] * len(df))
+    atr = calc_atr(df)
+    avg_vol = pd.Series(df["volume"].values).rolling(VOL_LEN).mean().bfill().values
+    bull_bos, bear_bos, bos_lines = detect_bos(df)
+    trend_dir, trend_lines = compute_dominant_trend(df, is_one_hour)
+    liq_levels, bsl_sweep, ssl_sweep = compute_liquidity(df, atr)
 
-# ==================== PLOT ====================
-fig = go.Figure()
-fig.add_trace(go.Candlestick(
-    x=df["timestamp"], open=df["open"], high=df["high"],
-    low=df["low"], close=df["close"],
-    increasing_line_color="#26a69a", decreasing_line_color="#ef5350",
-    name=SYMBOL,
-))
-end_x = df["timestamp"].iloc[-1]
-last_close = df["close"].iloc[-1]
+    if is_ltf:
+        internal_obs = compute_internal_obs(df, atr, avg_vol)
+        zones, new_bull_idx, new_bear_idx = compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep)
+        htf_obs = []
+        htf_zone_arr, htf_bull_conf_arr, htf_bear_conf_arr = compute_htf_context_on_ltf(df, "60")
+        validated_long_idx = []; validated_short_idx = []
+        blocked_long_idx = []; blocked_short_idx = []
+        for idx in new_bull_idx:
+            if idx >= len(df): continue
+            if htf_zone_arr[idx] == "discount":
+                validated_long_idx.append((idx, htf_bull_conf_arr[idx]))
+            else:
+                blocked_long_idx.append(idx)
+        for idx in new_bear_idx:
+            if idx >= len(df): continue
+            if htf_zone_arr[idx] == "premium":
+                validated_short_idx.append((idx, htf_bear_conf_arr[idx]))
+            else:
+                blocked_short_idx.append(idx)
+    else:
+        internal_obs = []
+        zones, new_bull_idx, new_bear_idx = [], [], []
+        htf_obs = compute_htf_ob_bb(df, bull_bos, bear_bos, atr)
+        validated_long_idx = []; validated_short_idx = []
+        blocked_long_idx = []; blocked_short_idx = []
 
-# PREMIUM / DISCOUNT (HTF only)
-if is_htf:
-    pd_high = df["high"].tail(PD_LOOKBACK).max()
-    pd_low = df["low"].tail(PD_LOOKBACK).min()
-    pd_eq = (pd_high + pd_low) / 2.0
-    left_x = df["timestamp"].iloc[max(0, len(df) - PD_LOOKBACK)]
-    fig.add_shape(type="rect", x0=left_x, x1=end_x, y0=pd_eq, y1=pd_high,
-                  fillcolor=PREMIUM_COLOR, line=dict(width=0), layer="below")
-    fig.add_shape(type="rect", x0=left_x, x1=end_x, y0=pd_low, y1=pd_eq,
-                  fillcolor=DISCOUNT_COLOR, line=dict(width=0), layer="below")
-    fig.add_shape(type="line", x0=left_x, x1=end_x, y0=pd_eq, y1=pd_eq,
-                  line=dict(color=EQ_COLOR, width=EQ_WIDTH))
-    fig.add_annotation(x=end_x, y=pd_eq, text="EQ", showarrow=False,
-                       font=dict(color="#FFA500", size=10), xanchor="right")
+    fig = go.Figure()
+    fig.add_trace(go.Candlestick(
+        x=df["timestamp"], open=df["open"], high=df["high"],
+        low=df["low"], close=df["close"],
+        increasing_line_color="#26a69a", decreasing_line_color="#ef5350", name=SYMBOL,
+    ))
+    end_x = df["timestamp"].iloc[-1]
+    last_close = df["close"].iloc[-1]
 
-# BOS lines
-bos_width = 2 if is_htf else 1
-for b1, b2, lvl, is_bull in bos_lines:
-    fig.add_shape(type="line", x0=df["timestamp"].iloc[b1], x1=df["timestamp"].iloc[b2],
-                  y0=lvl, y1=lvl,
-                  line=dict(color=(HTF_BULL_COLOR if is_htf else LTF_BULL_COLOR) if is_bull else BEAR_COLOR, width=bos_width))
+    if is_htf:
+        pd_high = df["high"].tail(PD_LOOKBACK).max()
+        pd_low = df["low"].tail(PD_LOOKBACK).min()
+        pd_eq = (pd_high + pd_low) / 2.0
+        left_x = df["timestamp"].iloc[max(0, len(df) - PD_LOOKBACK)]
+        fig.add_shape(type="rect", x0=left_x, x1=end_x, y0=pd_eq, y1=pd_high,
+                      fillcolor=PREMIUM_COLOR, line=dict(width=0), layer="below")
+        fig.add_shape(type="rect", x0=left_x, x1=end_x, y0=pd_low, y1=pd_eq,
+                      fillcolor=DISCOUNT_COLOR, line=dict(width=0), layer="below")
+        fig.add_shape(type="line", x0=left_x, x1=end_x, y0=pd_eq, y1=pd_eq,
+                      line=dict(color=EQ_COLOR, width=EQ_WIDTH))
+        fig.add_annotation(x=end_x, y=pd_eq, text="EQ", showarrow=False,
+                           font=dict(color="#FFA500", size=10), xanchor="right")
 
-# BOS labels (LTF only)
-if is_ltf:
+    bos_width = 2 if is_htf else 1
     for b1, b2, lvl, is_bull in bos_lines:
-        mid = (b1 + b2) // 2
-        col = LTF_BULL_COLOR if is_bull else BEAR_COLOR
-        fig.add_annotation(x=df["timestamp"].iloc[mid], y=lvl, text="BOS",
-                           showarrow=False, font=dict(color=col, size=8),
-                           yshift=8 if is_bull else -8)
+        fig.add_shape(type="line", x0=df["timestamp"].iloc[b1], x1=df["timestamp"].iloc[b2],
+                      y0=lvl, y1=lvl,
+                      line=dict(color=(HTF_BULL_COLOR if is_htf else LTF_BULL_COLOR) if is_bull else BEAR_COLOR, width=bos_width))
 
-# Internal OBs (LTF)
-for ob in internal_obs:
-    col = LTF_BULL_COLOR if ob["dir"] == 1 else BEAR_COLOR
-    fig.add_shape(type="rect", x0=df["timestamp"].iloc[ob["start_bar"]], x1=end_x,
-                  y0=ob["bottom"], y1=ob["top"],
-                  fillcolor="rgba(8,153,129,0.12)" if ob["dir"] == 1 else "rgba(242,54,69,0.12)",
-                  line=dict(color=col, width=1))
-    fig.add_annotation(x=end_x, y=(ob["top"] + ob["bottom"]) / 2,
-                       text="Internal Bull OB" if ob["dir"] == 1 else "Internal Bear OB",
-                       showarrow=False, font=dict(color=col, size=9), xanchor="right")
+    if is_ltf:
+        for b1, b2, lvl, is_bull in bos_lines:
+            mid = (b1 + b2) // 2
+            col = LTF_BULL_COLOR if is_bull else BEAR_COLOR
+            fig.add_annotation(x=df["timestamp"].iloc[mid], y=lvl, text="BOS",
+                               showarrow=False, font=dict(color=col, size=8),
+                               yshift=8 if is_bull else -8)
 
-# OB + FVG zones (LTF)
-for z in zones:
-    col = LTF_BULL_COLOR if z["dir"] == 1 else BEAR_COLOR
-    fill_ob = "rgba(8,153,129,0.15)" if z["dir"] == 1 else "rgba(242,54,69,0.15)"
-    fig.add_shape(type="rect", x0=df["timestamp"].iloc[z["ob_start"]], x1=end_x,
-                  y0=z["ob_bottom"], y1=z["ob_top"], fillcolor=fill_ob, line=dict(color=col, width=1.5))
-    fig.add_annotation(x=end_x, y=(z["ob_top"] + z["ob_bottom"]) / 2,
-                       text="Bullish OB" if z["dir"] == 1 else "Bearish OB",
-                       showarrow=False, font=dict(color=col, size=10), xanchor="right")
-    if z["has_fvg"]:
-        fill_fvg = "rgba(8,153,129,0.25)" if z["dir"] == 1 else "rgba(242,54,69,0.25)"
-        fig.add_shape(type="rect", x0=df["timestamp"].iloc[z["fvg_start"]], x1=end_x,
-                      y0=z["fvg_bottom"], y1=z["fvg_top"], fillcolor=fill_fvg, line=dict(color=col, width=1.5))
-        fig.add_annotation(x=end_x, y=(z["fvg_top"] + z["fvg_bottom"]) / 2,
-                           text="Bullish FVG" if z["dir"] == 1 else "Bearish FVG",
+    for ob in internal_obs:
+        col = LTF_BULL_COLOR if ob["dir"] == 1 else BEAR_COLOR
+        fig.add_shape(type="rect", x0=df["timestamp"].iloc[ob["start_bar"]], x1=end_x,
+                      y0=ob["bottom"], y1=ob["top"],
+                      fillcolor="rgba(8,153,129,0.12)" if ob["dir"] == 1 else "rgba(242,54,69,0.12)",
+                      line=dict(color=col, width=1))
+        fig.add_annotation(x=end_x, y=(ob["top"] + ob["bottom"]) / 2,
+                           text="Internal Bull OB" if ob["dir"] == 1 else "Internal Bear OB",
                            showarrow=False, font=dict(color=col, size=9), xanchor="right")
 
-# HTF OB/BB
-for ob in htf_obs:
-    col = HTF_BULL_COLOR if ob["dir"] == 1 else BEAR_COLOR
-    fill = "rgba(41,98,255,0.15)" if ob["dir"] == 1 else "rgba(242,54,69,0.15)"
-    fig.add_shape(type="rect", x0=df["timestamp"].iloc[ob["start"]], x1=end_x,
-                  y0=ob["bottom"], y1=ob["top"], fillcolor=fill,
-                  line=dict(color=col, width=1.5, dash=None if not ob["isBreaker"] else "dot"))
-    fig.add_annotation(x=end_x, y=(ob["top"] + ob["bottom"]) / 2,
-                       text=ob["type"], showarrow=False, font=dict(color=col, size=10), xanchor="right")
+    for z in zones:
+        col = LTF_BULL_COLOR if z["dir"] == 1 else BEAR_COLOR
+        fill_ob = "rgba(8,153,129,0.15)" if z["dir"] == 1 else "rgba(242,54,69,0.15)"
+        fig.add_shape(type="rect", x0=df["timestamp"].iloc[z["ob_start"]], x1=end_x,
+                      y0=z["ob_bottom"], y1=z["ob_top"], fillcolor=fill_ob, line=dict(color=col, width=1.5))
+        fig.add_annotation(x=end_x, y=(z["ob_top"] + z["ob_bottom"]) / 2,
+                           text="Bullish OB" if z["dir"] == 1 else "Bearish OB",
+                           showarrow=False, font=dict(color=col, size=10), xanchor="right")
+        if z["has_fvg"]:
+            fill_fvg = "rgba(8,153,129,0.25)" if z["dir"] == 1 else "rgba(242,54,69,0.25)"
+            fig.add_shape(type="rect", x0=df["timestamp"].iloc[z["fvg_start"]], x1=end_x,
+                          y0=z["fvg_bottom"], y1=z["fvg_top"], fillcolor=fill_fvg, line=dict(color=col, width=1.5))
+            fig.add_annotation(x=end_x, y=(z["fvg_top"] + z["fvg_bottom"]) / 2,
+                               text="Bullish FVG" if z["dir"] == 1 else "Bearish FVG",
+                               showarrow=False, font=dict(color=col, size=9), xanchor="right")
 
-# Trendline (LTF only — hidden on HTF per rule)
-if is_ltf:
-    for a_bar, b_bar, a_price, b_price, col in trend_lines[-1:]:
-        fig.add_shape(type="line", x0=df["timestamp"].iloc[a_bar], x1=df["timestamp"].iloc[b_bar],
-                      y0=a_price, y1=b_price, line=dict(color=col, width=3))
+    for ob in htf_obs:
+        col = HTF_BULL_COLOR if ob["dir"] == 1 else BEAR_COLOR
+        fill = "rgba(41,98,255,0.15)" if ob["dir"] == 1 else "rgba(242,54,69,0.15)"
+        fig.add_shape(type="rect", x0=df["timestamp"].iloc[ob["start"]], x1=end_x,
+                      y0=ob["bottom"], y1=ob["top"], fillcolor=fill,
+                      line=dict(color=col, width=1.5, dash=None if not ob["isBreaker"] else "dot"))
+        fig.add_annotation(x=end_x, y=(ob["top"] + ob["bottom"]) / 2,
+                           text=ob["type"], showarrow=False, font=dict(color=col, size=10), xanchor="right")
 
-# EQH / EQL + sweeps (LTF only — hidden on HTF per rule)
-if is_ltf:
-    for lv in liq_levels:
-        if lv["removed"]: continue
-        col = EQH_COLOR if lv["dir"] == 1 else EQL_COLOR
-        end_bar = lv["sweep_bar"] if lv["swept"] and lv["sweep_bar"] is not None else len(df) - 1
-        fig.add_shape(type="line", x0=df["timestamp"].iloc[lv["start_bar"]], x1=df["timestamp"].iloc[end_bar],
-                      y0=lv["price"], y1=lv["price"], line=dict(color=col, width=LIQ_LINE_WIDTH))
-        fig.add_annotation(x=df["timestamp"].iloc[end_bar], y=lv["price"],
-                           text="EQH / BSL" if lv["dir"] == 1 else "EQL / SSL",
-                           showarrow=False, font=dict(color=col, size=9),
-                           yshift=8 if lv["dir"] == 1 else -8)
-        if lv["swept"] and lv["sweep_bar"] is not None:
-            fig.add_annotation(x=df["timestamp"].iloc[lv["sweep_bar"]], y=lv["price"],
-                               text="BSL swept" if lv["dir"] == 1 else "SSL swept",
-                               showarrow=True, arrowhead=2, ax=0, ay=-25 if lv["dir"] == 1 else 25,
-                               font=dict(color="white", size=8), bgcolor=col)
+    if is_ltf:
+        for a_bar, b_bar, a_price, b_price, col in trend_lines[-1:]:
+            fig.add_shape(type="line", x0=df["timestamp"].iloc[a_bar], x1=df["timestamp"].iloc[b_bar],
+                          y0=a_price, y1=b_price, line=dict(color=col, width=3))
+        for lv in liq_levels:
+            if lv["removed"]: continue
+            col = EQH_COLOR if lv["dir"] == 1 else EQL_COLOR
+            end_bar = lv["sweep_bar"] if lv["swept"] and lv["sweep_bar"] is not None else len(df) - 1
+            fig.add_shape(type="line", x0=df["timestamp"].iloc[lv["start_bar"]], x1=df["timestamp"].iloc[end_bar],
+                          y0=lv["price"], y1=lv["price"], line=dict(color=col, width=LIQ_LINE_WIDTH))
+            fig.add_annotation(x=df["timestamp"].iloc[end_bar], y=lv["price"],
+                               text="EQH / BSL" if lv["dir"] == 1 else "EQL / SSL",
+                               showarrow=False, font=dict(color=col, size=9),
+                               yshift=8 if lv["dir"] == 1 else -8)
+            if lv["swept"] and lv["sweep_bar"] is not None:
+                fig.add_annotation(x=df["timestamp"].iloc[lv["sweep_bar"]], y=lv["price"],
+                                   text="BSL swept" if lv["dir"] == 1 else "SSL swept",
+                                   showarrow=True, arrowhead=2, ax=0, ay=-25 if lv["dir"] == 1 else 25,
+                                   font=dict(color="white", size=8), bgcolor=col)
 
-# Validated vs Blocked LTF setups (MTF gating)
-for idx, conf in validated_long_idx:
-    text = "VALID LONG" + (" + HTF CONFLUENCE" if conf else "")
-    fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["low"].iloc[idx],
-                       text=text, showarrow=True, arrowhead=2,
-                       font=dict(color="white", size=9), bgcolor=TREND_BULL, yshift=-20)
-for idx, conf in validated_short_idx:
-    text = "VALID SHORT" + (" + HTF CONFLUENCE" if conf else "")
-    fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["high"].iloc[idx],
-                       text=text, showarrow=True, arrowhead=2,
-                       font=dict(color="white", size=9), bgcolor=TREND_BEAR, yshift=20)
-for idx in blocked_long_idx:
-    fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["low"].iloc[idx],
-                       text="LONG BLOCKED\n(HTF Premium)", showarrow=True, arrowhead=2,
-                       font=dict(color="white", size=8), bgcolor="#888888", yshift=-25)
-for idx in blocked_short_idx:
-    fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["high"].iloc[idx],
-                       text="SHORT BLOCKED\n(HTF Discount)", showarrow=True, arrowhead=2,
-                       font=dict(color="white", size=8), bgcolor="#888888", yshift=25)
+    for idx, conf in validated_long_idx:
+        text = "VALID LONG" + (" + HTF CONFLUENCE" if conf else "")
+        fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["low"].iloc[idx],
+                           text=text, showarrow=True, arrowhead=2,
+                           font=dict(color="white", size=9), bgcolor=TREND_BULL, yshift=-20)
+    for idx, conf in validated_short_idx:
+        text = "VALID SHORT" + (" + HTF CONFLUENCE" if conf else "")
+        fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["high"].iloc[idx],
+                           text=text, showarrow=True, arrowhead=2,
+                           font=dict(color="white", size=9), bgcolor=TREND_BEAR, yshift=20)
+    for idx in blocked_long_idx:
+        fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["low"].iloc[idx],
+                           text="LONG BLOCKED\n(HTF Premium)", showarrow=True, arrowhead=2,
+                           font=dict(color="white", size=8), bgcolor="#888888", yshift=-25)
+    for idx in blocked_short_idx:
+        fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["high"].iloc[idx],
+                           text="SHORT BLOCKED\n(HTF Discount)", showarrow=True, arrowhead=2,
+                           font=dict(color="white", size=8), bgcolor="#888888", yshift=25)
 
-fig.add_hline(y=last_close, line_color="#ef5350",
-              annotation_text=f"{last_close:.2f}", annotation_position="top left")
+    fig.add_hline(y=last_close, line_color="#ef5350",
+                  annotation_text=f"{last_close:.2f}", annotation_position="top left")
+    fig.update_layout(template="plotly_dark", xaxis_rangeslider_visible=False,
+                      height=650, margin=dict(l=10, r=10, t=30, b=10), showlegend=False)
+    st.plotly_chart(fig, use_container_width=True)
 
-fig.update_layout(template="plotly_dark", xaxis_rangeslider_visible=False,
-                  height=650, margin=dict(l=10, r=10, t=30, b=10), showlegend=False)
-st.plotly_chart(fig, use_container_width=True)
+
+# ==================== PAGE ROUTER ====================
+if page == "Chart":
+    render_chart()
+
+elif page == "Signals":
+    st.title("Signals")
+    st.info("Signals page — wire to signals.py when ready.")
+
+elif page == "Worker":
+    st.title("Worker / Executor")
+    st.info("Worker page — wire to worker.py when ready.")
+
+elif page == "Telegram":
+    st.title("Telegram")
+    try:
+        token = st.secrets.get("TELEGRAM_BOT_TOKEN", "")
+        chat_id = st.secrets.get("TELEGRAM_CHAT_ID", "")
+        if token and chat_id:
+            st.success("Telegram secrets loaded ✅")
+            if st.button("Send test message"):
+                r = requests.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    json={"chat_id": chat_id, "text": "Test from Destiny AI ✅"},
+                    timeout=10,
+                )
+                st.write(r.json())
+        else:
+            st.warning("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID in Streamlit secrets.")
+    except Exception as e:
+        st.error(f"Telegram error: {e}")
+
+elif page == "Account":
+    st.title("Virtual Account")
+    try:
+        import scalp_broker
+        acct = scalp_broker.load_account("default")
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Balance", f"${acct.balance:,.2f}")
+        col2.metric("Open Positions", len(acct.positions))
+        col3.metric("Trades Closed", len(acct.trade_history))
+    except Exception as e:
+        st.error(f"Broker error: {e}")
+
+elif page == "Settings":
+    st.title("Settings")
+    st.write("Settings page — add your preferences here.")
