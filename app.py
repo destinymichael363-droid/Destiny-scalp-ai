@@ -24,7 +24,7 @@ SYMBOL = "BTCUSDT"
 
 # ==================== CONSTANTS ====================
 PIVOT_LEN = 5
-INTERNAL_LOOKBACK = 14          # (#6 kept as override)
+INTERNAL_LOOKBACK = 14
 MAX_INTERNAL_OBS = 50
 OB_LOOKBACK = 20
 MIN_OB_ATR = 0.35
@@ -43,9 +43,9 @@ HOURLY_DOM_LEN = 24
 VOL_LOOKBACK = 100
 
 LIQ_SWING_LEN = 5
-EQUAL_TOL_ATR = 0.1             # exact Pine
+EQUAL_TOL_ATR = 0.1
 LIQ_LINE_WIDTH = 2
-LIQ_MAX_LEVELS = 50             # (#4)
+LIQ_MAX_LEVELS = 50
 
 PD_LOOKBACK = 100
 EQ_WIDTH = 2
@@ -54,16 +54,7 @@ HTF_OB_LOOKBACK = 20
 HTF_MAX_BULL_OBS = 3
 HTF_MAX_BEAR_OBS = 3
 
-# 1H Sequential Short Execution Plan constants (Section 9)
-OB_MITIGATION_PCT = 20.0
-RISK_PERCENT = 2.0
-TARGET_RR = 5.0
-EXECUTION_EXPIRY_BARS = 24
-STOP_BUFFER_ATR = 0.10
-USE_HTF_LIQ_TARGETS = True
-
-# Colors
-HTF_BULL_COLOR = "#2962FF"      # (#1)
+HTF_BULL_COLOR = "#2962FF"
 LTF_BULL_COLOR = "#089981"
 BEAR_COLOR = "#F23645"
 TREND_BULL = "#00C853"
@@ -99,7 +90,6 @@ def fetch_ohlcv(symbol: str, interval: str, limit: int):
         errors.append(f"Binance {r.status_code}")
     except Exception as e:
         errors.append(f"Binance {e}")
-
     try:
         bybit_iv = {"5m": "5", "15m": "15", "60": "60", "240": "240"}.get(interval, interval)
         r = requests.get(
@@ -119,7 +109,6 @@ def fetch_ohlcv(symbol: str, interval: str, limit: int):
         errors.append(f"Bybit {r.status_code}")
     except Exception as e:
         errors.append(f"Bybit {e}")
-
     try:
         okx_bar = {"5m": "5m", "15m": "15m", "60": "1H", "240": "4H"}.get(interval, "15m")
         okx_sym = symbol.upper().replace("USDT", "-USDT")
@@ -140,7 +129,6 @@ def fetch_ohlcv(symbol: str, interval: str, limit: int):
         errors.append(f"OKX {r.status_code}")
     except Exception as e:
         errors.append(f"OKX {e}")
-
     st.error("Data fetch failed: " + " | ".join(errors))
     return pd.DataFrame()
 
@@ -174,65 +162,48 @@ def pivot_low(arr, left, right):
     return out
 
 
-# ==================== LIQUIDITY (EQH/EQL + SWEEPS, #4 max 50) ====================
+# ==================== LIQUIDITY (EQH/EQL + SWEEPS) ====================
 def compute_liquidity(df, atr):
     highs, lows, closes = df["high"].values, df["low"].values, df["close"].values
     n = len(df)
     ph = pivot_high(highs, LIQ_SWING_LEN, LIQ_SWING_LEN)
     pl = pivot_low(lows, LIQ_SWING_LEN, LIQ_SWING_LEN)
-
     prior_hi = prior_lo = np.nan
     prior_hi_bar = prior_lo_bar = None
     levels = []
-
     for i in range(n):
         if not np.isnan(ph[i]):
             pb = i - LIQ_SWING_LEN
             tol = atr[pb] * EQUAL_TOL_ATR if pb < len(atr) and not np.isnan(atr[pb]) else 0
             if not np.isnan(prior_hi) and prior_hi_bar is not None and abs(ph[i] - prior_hi) <= tol:
-                levels.append({"price": (ph[i] + prior_hi) / 2.0, "dir": 1,
-                               "pivot_bar": pb, "start_bar": prior_hi_bar,
-                               "swept": False, "removed": False, "sweep_bar": None})
-                if len(levels) > LIQ_MAX_LEVELS:      # (#4) drop oldest
-                    levels.pop(0)
+                levels.append({"price": (ph[i] + prior_hi) / 2.0, "dir": 1, "pivot_bar": pb,
+                               "start_bar": prior_hi_bar, "swept": False, "removed": False, "sweep_bar": None})
+                if len(levels) > LIQ_MAX_LEVELS: levels.pop(0)
             prior_hi = ph[i]; prior_hi_bar = pb
-
         if not np.isnan(pl[i]):
             pb = i - LIQ_SWING_LEN
             tol = atr[pb] * EQUAL_TOL_ATR if pb < len(atr) and not np.isnan(atr[pb]) else 0
             if not np.isnan(prior_lo) and prior_lo_bar is not None and abs(pl[i] - prior_lo) <= tol:
-                levels.append({"price": (pl[i] + prior_lo) / 2.0, "dir": -1,
-                               "pivot_bar": pb, "start_bar": prior_lo_bar,
-                               "swept": False, "removed": False, "sweep_bar": None})
-                if len(levels) > LIQ_MAX_LEVELS:      # (#4) drop oldest
-                    levels.pop(0)
+                levels.append({"price": (pl[i] + prior_lo) / 2.0, "dir": -1, "pivot_bar": pb,
+                               "start_bar": prior_lo_bar, "swept": False, "removed": False, "sweep_bar": None})
+                if len(levels) > LIQ_MAX_LEVELS: levels.pop(0)
             prior_lo = pl[i]; prior_lo_bar = pb
-
     bsl_sweep = np.zeros(n, bool)
     ssl_sweep = np.zeros(n, bool)
-
     for i in range(n):
         for lv in levels:
-            if lv["removed"] or i <= lv["pivot_bar"]:
-                continue
+            if lv["removed"] or i <= lv["pivot_bar"]: continue
             price = lv["price"]
             if lv["dir"] == 1:
-                close_break = closes[i] > price
-                wick_sweep = highs[i] > price and closes[i] < price
+                close_break = closes[i] > price; wick_sweep = highs[i] > price and closes[i] < price
             else:
-                close_break = closes[i] < price
-                wick_sweep = lows[i] < price and closes[i] > price
-
+                close_break = closes[i] < price; wick_sweep = lows[i] < price and closes[i] > price
             if close_break:
                 lv["removed"] = True
             elif not lv["swept"] and wick_sweep:
-                lv["swept"] = True
-                lv["sweep_bar"] = i
-                if lv["dir"] == 1:
-                    bsl_sweep[i] = True
-                else:
-                    ssl_sweep[i] = True
-
+                lv["swept"] = True; lv["sweep_bar"] = i
+                if lv["dir"] == 1: bsl_sweep[i] = True
+                else: ssl_sweep[i] = True
     return levels, bsl_sweep, ssl_sweep
 
 
@@ -254,12 +225,10 @@ def detect_bos(df, pivot_len=PIVOT_LEN):
             last_sl = sl[i]; last_sl_bar = i - pivot_len; sl_broken = False
         if i > 0 and not np.isnan(last_sh) and not sh_broken and closes[i - 1] <= last_sh < closes[i]:
             bull_bos[i] = True; sh_broken = True
-            if last_sh_bar is not None:
-                bos_lines.append((last_sh_bar, i, last_sh, True))
+            if last_sh_bar is not None: bos_lines.append((last_sh_bar, i, last_sh, True))
         if i > 0 and not np.isnan(last_sl) and not sl_broken and closes[i - 1] >= last_sl > closes[i]:
             bear_bos[i] = True; sl_broken = True
-            if last_sl_bar is not None:
-                bos_lines.append((last_sl_bar, i, last_sl, False))
+            if last_sl_bar is not None: bos_lines.append((last_sl_bar, i, last_sl, False))
     return bull_bos, bear_bos, bos_lines
 
 
@@ -271,7 +240,6 @@ def compute_dominant_trend(df, is_one_hour=False):
     adjusted = BASE_DOM_LEN * np.clip(vol_ratio, 0.75, 1.50)
     auto_len = np.clip(np.round(adjusted), 12, 40).astype(int)
     dom_len = HOURLY_DOM_LEN if is_one_hour else int(np.median(auto_len))
-
     th = pivot_high(highs, dom_len, dom_len)
     tl = pivot_low(lows, dom_len, dom_len)
     prev_h = latest_h = prev_l = latest_l = np.nan
@@ -279,7 +247,6 @@ def compute_dominant_trend(df, is_one_hour=False):
     trend_dir = 0
     trendline_broken = False
     trend_lines = []
-
     for i in range(len(df)):
         if not np.isnan(th[i]):
             prev_h, prev_h_bar = latest_h, latest_h_bar
@@ -287,14 +254,12 @@ def compute_dominant_trend(df, is_one_hour=False):
         if not np.isnan(tl[i]):
             prev_l, prev_l_bar = latest_l, latest_l_bar
             latest_l, latest_l_bar = tl[i], i - dom_len
-
         if any(np.isnan([prev_h, latest_h, prev_l, latest_l])):
             bull_struct = bear_struct = False
         else:
             bull_struct = latest_h > prev_h and latest_l > prev_l
             bear_struct = latest_h < prev_h and latest_l < prev_l
         raw_dir = 1 if (bull_struct and not bear_struct) else (-1 if (bear_struct and not bull_struct) else 0)
-
         new_bull_line = not np.isnan(tl[i]) and not np.isnan(prev_l) and latest_l > prev_l
         new_bear_line = not np.isnan(th[i]) and not np.isnan(prev_h) and latest_h < prev_h
         if new_bull_line and not new_bear_line:
@@ -303,7 +268,6 @@ def compute_dominant_trend(df, is_one_hour=False):
             trend_dir = -1; trendline_broken = False
         elif new_bull_line and new_bear_line:
             trend_dir = raw_dir; trendline_broken = False
-
         projected = np.nan
         if trend_dir == 1 and prev_l_bar is not None and latest_l_bar is not None and latest_l_bar > prev_l_bar:
             slope = (latest_l - prev_l) / float(latest_l_bar - prev_l_bar)
@@ -311,22 +275,19 @@ def compute_dominant_trend(df, is_one_hour=False):
         elif trend_dir == -1 and prev_h_bar is not None and latest_h_bar is not None and latest_h_bar > prev_h_bar:
             slope = (latest_h - prev_h) / float(latest_h_bar - prev_h_bar)
             projected = latest_h + slope * float(i - latest_h_bar)
-
         if not trendline_broken and not np.isnan(projected):
             if (trend_dir == 1 and closes[i] < projected) or (trend_dir == -1 and closes[i] > projected):
                 trendline_broken = True
-
         if trend_dir != 0 and not np.isnan(projected):
             anchor_bar = prev_l_bar if trend_dir == 1 else prev_h_bar
             anchor_price = prev_l if trend_dir == 1 else prev_h
             if anchor_bar is not None:
                 col = TREND_BULL if (trend_dir == 1 and not trendline_broken) else (TREND_BEAR if not trendline_broken else "#888888")
                 trend_lines.append((anchor_bar, i, anchor_price, projected, col))
-
     return (0 if trendline_broken else trend_dir), trend_lines
 
 
-# ==================== INTERNAL OBs (seeingLookback=14) ====================
+# ==================== INTERNAL OBs ====================
 def compute_internal_obs(df, atr, avg_vol):
     opens, highs, lows, closes, vols = (
         df["open"].values, df["high"].values, df["low"].values,
@@ -336,17 +297,14 @@ def compute_internal_obs(df, atr, avg_vol):
     SB = INTERNAL_LOOKBACK
     internal_sw_hi = pivot_high(highs, SB, SB)
     internal_sw_lo = pivot_low(lows, SB, SB)
-
     last_sh = last_sl = np.nan
     sh_broken = sl_broken = False
     internal_obs = []
-
     for i in range(n):
         if not np.isnan(internal_sw_hi[i]):
             last_sh = internal_sw_hi[i]; sh_broken = False
         if not np.isnan(internal_sw_lo[i]):
             last_sl = internal_sw_lo[i]; sl_broken = False
-
         if i > 0 and not sh_broken and not np.isnan(last_sh) and closes[i - 1] <= last_sh < closes[i]:
             sh_broken = True
             disp = None
@@ -364,9 +322,7 @@ def compute_internal_obs(df, atr, avg_vol):
                     src = j; break
             if src is not None:
                 idx = i - src
-                internal_obs.append({"top": highs[idx], "bottom": lows[idx], "dir": 1,
-                                     "start_bar": idx, "removed": False})
-
+                internal_obs.append({"top": highs[idx], "bottom": lows[idx], "dir": 1, "start_bar": idx, "removed": False})
         if i > 0 and not sl_broken and not np.isnan(last_sl) and closes[i - 1] >= last_sl > closes[i]:
             sl_broken = True
             disp = None
@@ -384,14 +340,11 @@ def compute_internal_obs(df, atr, avg_vol):
                     src = j; break
             if src is not None:
                 idx = i - src
-                internal_obs.append({"top": highs[idx], "bottom": lows[idx], "dir": -1,
-                                     "start_bar": idx, "removed": False})
-
+                internal_obs.append({"top": highs[idx], "bottom": lows[idx], "dir": -1, "start_bar": idx, "removed": False})
         for ob in internal_obs:
             if ob["removed"]: continue
             if (ob["dir"] == 1 and closes[i] < ob["bottom"]) or (ob["dir"] == -1 and closes[i] > ob["top"]):
                 ob["removed"] = True
-
     active = [ob for ob in internal_obs if not ob["removed"]]
     return active[-MAX_INTERNAL_OBS:]
 
@@ -408,19 +361,15 @@ def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep):
     bsl_ob_pending = False; bsl_ob_bar = None
     ssl_ob_pending = False; ssl_ob_bar = None
     new_bull_setup_idx = []; new_bear_setup_idx = []
-
     for i in range(n):
         if bsl_sweep[i]:
-            bsl_ob_pending = True; bsl_ob_bar = i
-            ssl_ob_pending = False; ssl_ob_bar = None
+            bsl_ob_pending = True; bsl_ob_bar = i; ssl_ob_pending = False; ssl_ob_bar = None
         if ssl_sweep[i]:
-            ssl_ob_pending = True; ssl_ob_bar = i
-            bsl_ob_pending = False; bsl_ob_bar = None
+            ssl_ob_pending = True; ssl_ob_bar = i; bsl_ob_pending = False; bsl_ob_bar = None
         if bsl_ob_pending and bsl_ob_bar is not None and i - bsl_ob_bar > SWEEP_OB_EXPIRY:
             bsl_ob_pending = False
         if ssl_ob_pending and ssl_ob_bar is not None and i - ssl_ob_bar > SWEEP_OB_EXPIRY:
             ssl_ob_pending = False
-
         if bull_bos[i]:
             bull_pending = None
             disp = None
@@ -441,16 +390,14 @@ def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep):
                 cand_hi, cand_lo = highs[ob_idx], lows[ob_idx]
                 matched = None
                 for k in range(min(FVG_SEARCH_BARS + 1, i)):
-                    if k >= ob_off or i - (k + 2) < 0:
-                        break
+                    if k >= ob_off or i - (k + 2) < 0: break
                     idx_mid = i - (k + 1); idx_old = i - (k + 2)
                     vol_pass = vols[idx_mid] >= avg_vol[idx_mid] * MIN_FVG_VOL_RATIO
                     gap = lows[i - k] - highs[idx_old]
                     if vol_pass and gap >= atr[i - k] * MIN_FVG_ATR and gap > 0 and lows[i - k] > highs[idx_old]:
                         fvg_lo, fvg_hi = highs[idx_old], lows[i - k]
                         if max(cand_lo, fvg_lo) < min(cand_hi, fvg_hi):
-                            matched = (fvg_lo, fvg_hi, i - k)
-                            break
+                            matched = (fvg_lo, fvg_hi, i - k); break
                 sweep_qual = ssl_ob_pending and ssl_ob_bar is not None and i > ssl_ob_bar
                 if matched:
                     zones.append({"dir": 1, "ob_top": cand_hi, "ob_bottom": cand_lo, "ob_start": ob_idx,
@@ -466,7 +413,6 @@ def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep):
                     ssl_ob_pending = False; ssl_ob_bar = None
                 else:
                     bull_pending = {"top": cand_hi, "bottom": cand_lo, "start": ob_idx, "since": i}
-
         if bear_bos[i]:
             bear_pending = None
             disp = None
@@ -487,16 +433,14 @@ def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep):
                 cand_hi, cand_lo = highs[ob_idx], lows[ob_idx]
                 matched = None
                 for k in range(min(FVG_SEARCH_BARS + 1, i)):
-                    if k >= ob_off or i - (k + 2) < 0:
-                        break
+                    if k >= ob_off or i - (k + 2) < 0: break
                     idx_mid = i - (k + 1); idx_old = i - (k + 2)
                     vol_pass = vols[idx_mid] >= avg_vol[idx_mid] * MIN_FVG_VOL_RATIO
                     gap = lows[idx_old] - highs[i - k]
                     if vol_pass and gap >= atr[i - k] * MIN_FVG_ATR and gap > 0 and highs[i - k] < lows[idx_old]:
                         fvg_lo, fvg_hi = highs[i - k], lows[idx_old]
                         if max(cand_lo, fvg_lo) < min(cand_hi, fvg_hi):
-                            matched = (fvg_lo, fvg_hi, i - k)
-                            break
+                            matched = (fvg_lo, fvg_hi, i - k); break
                 sweep_qual = bsl_ob_pending and bsl_ob_bar is not None and i > bsl_ob_bar
                 if matched:
                     zones.append({"dir": -1, "ob_top": cand_hi, "ob_bottom": cand_lo, "ob_start": ob_idx,
@@ -512,7 +456,6 @@ def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep):
                     bsl_ob_pending = False; bsl_ob_bar = None
                 else:
                     bear_pending = {"top": cand_hi, "bottom": cand_lo, "start": ob_idx, "since": i}
-
         if bull_pending is not None:
             if i - bull_pending["since"] > FVG_SEARCH_BARS:
                 bull_pending = None
@@ -525,9 +468,7 @@ def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep):
                         zones.append({"dir": 1, "ob_top": bull_pending["top"], "ob_bottom": bull_pending["bottom"],
                                       "ob_start": bull_pending["start"], "fvg_top": fvg_hi, "fvg_bottom": fvg_lo,
                                       "fvg_start": i, "has_fvg": True, "removed": False})
-                        new_bull_setup_idx.append(i)
-                        bull_pending = None
-
+                        new_bull_setup_idx.append(i); bull_pending = None
         if bear_pending is not None:
             if i - bear_pending["since"] > FVG_SEARCH_BARS:
                 bear_pending = None
@@ -540,21 +481,17 @@ def compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep):
                         zones.append({"dir": -1, "ob_top": bear_pending["top"], "ob_bottom": bear_pending["bottom"],
                                       "ob_start": bear_pending["start"], "fvg_top": fvg_hi, "fvg_bottom": fvg_lo,
                                       "fvg_start": i, "has_fvg": True, "removed": False})
-                        new_bear_setup_idx.append(i)
-                        bear_pending = None
-
+                        new_bear_setup_idx.append(i); bear_pending = None
         for z in zones:
             if z["removed"]: continue
             ob_invalid = (closes[i] < z["ob_bottom"]) if z["dir"] == 1 else (closes[i] > z["ob_top"])
             fvg_invalid = z["has_fvg"] and ((closes[i] < z["fvg_bottom"]) if z["dir"] == 1 else (closes[i] > z["fvg_top"]))
-            if ob_invalid or fvg_invalid:
-                z["removed"] = True
-
+            if ob_invalid or fvg_invalid: z["removed"] = True
     active = [z for z in zones if not z["removed"]]
     return active[-MAX_HIST_SETUPS:], new_bull_setup_idx, new_bear_setup_idx
 
 
-# ==================== HTF OB/BB (#1 bull color, #2 BOS width=2) ====================
+# ==================== HTF OB/BB ====================
 def compute_htf_ob_bb(df, bull_bos, bear_bos, atr):
     opens, highs, lows, closes = df["open"].values, df["high"].values, df["low"].values, df["close"].values
     n = len(df)
@@ -592,7 +529,6 @@ def compute_htf_ob_bb(df, bull_bos, bear_bos, atr):
                 idx = i - ob_off
                 obs.append({"type": "Bearish OB", "dir": -1, "top": highs[idx], "bottom": lows[idx],
                             "start": idx, "isBreaker": False})
-
         c = closes[i]
         next_obs = []
         for ob in obs:
@@ -613,7 +549,6 @@ def compute_htf_ob_bb(df, bull_bos, bear_bos, atr):
                     continue
                 next_obs.append(ob)
         obs = next_obs
-
         kept = []
         bull_cnt = bear_cnt = 0
         for ob in reversed(obs):
@@ -628,135 +563,62 @@ def compute_htf_ob_bb(df, bull_bos, bear_bos, atr):
     return obs
 
 
-# ==================== 1H SEQUENTIAL SHORT EXECUTION PLAN (#3) ====================
-def compute_short_plan(df, atr, bsl_sweep, ssl_sweep, bear_bos, new_bear_setup_idx, zones):
+# ==================== MTF GATING (Rules 1–8) ====================
+def compute_htf_context_on_ltf(df_ltf, htf_interval):
     """
-    Exact Pine Section 14 logic on 1H:
-    - Arm after confirmed BSL sweep (not in trade)
-    - Cancelled if SSL sweep after BSL sweep, or expiry, or sweep high exceeded
-    - Setup created on newBearSetup when bslSweepPending & bearishBreakAfterBsl & not sslSweepEvent
-    - Entry = obLow + (obHigh-obLow) * 20%
-    - Stop = shortSweepHigh + ATR * 0.10
-    - Target = nearest EQL (unswept, below entry, above close) or max(5R, prior day/week low)
-    - Triggered if high >= entry after setup bar
-    - Stop/target hit checks
-    Returns events & plan state.
+    Fetch HTF data, compute P/D equilibrium & HTF OB/BBs, and map onto LTF bars.
+    Returns per-LTF-bar arrays: zone ('premium'/'discount'/'eq'), htf_bull_confluence, htf_bear_confluence.
     """
-    n = len(df)
-    highs, lows, closes = df["high"].values, df["low"].values, df["close"].values
-    times = df["timestamp"].values
+    htf_df = fetch_ohlcv(SYMBOL, htf_interval, 300)
+    if htf_df.empty or len(htf_df) < 20:
+        n = len(df_ltf)
+        return np.array(["eq"] * n), np.zeros(n, bool), np.zeros(n, bool)
 
-    events = []  # (bar_idx, type, text, color, price)
-    bsl_pending = False
-    bearish_break_after_bsl = False
-    short_setup_pending = False
-    short_in_trade = False
-    short_sweep_high = np.nan
-    short_entry = np.nan
-    short_stop = np.nan
-    short_target = np.nan
-    short_sweep_bar = None
-    short_setup_bar = None
-    short_entry_bar = None
+    htf_atr = calc_atr(htf_df)
+    htf_bb, htf_sb, _ = detect_bos(htf_df)
+    htf_obs = compute_htf_ob_bb(htf_df, htf_bb, htf_sb, htf_atr)
 
-    # Pre-build EQL lookup (unswept at time t not trivial; approximate using active liq levels)
-    # We'll pass levels via closure if needed - for now use nearest prior day/week low only
-    # (Section 14 also uses EQL levels; we can approximate with any unswept EQL below entry)
+    pd_high_series = htf_df["high"].rolling(PD_LOOKBACK, min_periods=20).max().values
+    pd_low_series = htf_df["low"].rolling(PD_LOOKBACK, min_periods=20).min().values
+    htf_times = htf_df["timestamp"].values
+    htf_closes = htf_df["close"].values
 
-    for i in range(n):
-        # 1) Arm after BSL sweep
-        if not short_in_trade and bsl_sweep[i]:
-            bsl_pending = True
-            bearish_break_after_bsl = False
-            short_setup_pending = False
-            short_sweep_high = highs[i]
-            short_sweep_bar = i
-            short_entry = np.nan
-            short_stop = np.nan
-            short_target = np.nan
+    # For each HTF bar compute zone & whether an HTF Bull/Bear OB or BB overlaps the current price in correct zone
+    htf_zone = []
+    htf_bull_conf = []
+    htf_bear_conf = []
+    for i in range(len(htf_df)):
+        if np.isnan(pd_high_series[i]) or np.isnan(pd_low_series[i]):
+            htf_zone.append("eq"); htf_bull_conf.append(False); htf_bear_conf.append(False); continue
+        eq = (pd_high_series[i] + pd_low_series[i]) / 2.0
+        price = htf_closes[i]
+        zone = "premium" if price > eq else ("discount" if price < eq else "eq")
+        htf_zone.append(zone)
 
-        # 2) Cancel if SSL sweep after sweep bar
-        if not short_in_trade and bsl_pending and ssl_sweep[i] and short_sweep_bar is not None and i > short_sweep_bar:
-            bsl_pending = False
-            bearish_break_after_bsl = False
-            short_setup_pending = False
-            events.append((i, "cancel", "SHORT PLAN CANCELLED\nSSL swept before OB retrace", EQL_COLOR, highs[i]))
+        # Active HTF zones at bar i: any obs with start <= i still alive (approximate: use htf_obs final set)
+        bull_conf = any(ob["dir"] == 1 and ob["start"] <= i and ob["bottom"] <= price <= ob["top"] for ob in htf_obs)
+        bear_conf = any(ob["dir"] == -1 and ob["start"] <= i and ob["bottom"] <= price <= ob["top"] for ob in htf_obs)
+        htf_bull_conf.append(bull_conf)
+        htf_bear_conf.append(bear_conf)
 
-        # 3) Cancel on expiry
-        if not short_in_trade and bsl_pending and short_sweep_bar is not None and i - short_sweep_bar > EXECUTION_EXPIRY_BARS:
-            bsl_pending = False
-            bearish_break_after_bsl = False
-            short_setup_pending = False
-            events.append((i, "cancel", "SHORT PLAN EXPIRED", "#888888", highs[i]))
-
-        # 4) Track bearish break after BSL
-        if not short_in_trade and bsl_pending and bear_bos[i] and short_sweep_bar is not None and i >= short_sweep_bar:
-            bearish_break_after_bsl = True
-
-        # 5) If setup pending, check cancellations/triggers
-        if not short_in_trade and short_setup_pending:
-            if ssl_sweep[i] and short_sweep_bar is not None and i > short_sweep_bar:
-                short_setup_pending = False
-                bsl_pending = False
-                bearish_break_after_bsl = False
-                events.append((i, "cancel", "SHORT PLAN CANCELLED\nSSL swept before OB retrace", EQL_COLOR, highs[i]))
-            elif short_setup_bar is not None and i - short_setup_bar > EXECUTION_EXPIRY_BARS:
-                short_setup_pending = False
-                bsl_pending = False
-                bearish_break_after_bsl = False
-                events.append((i, "cancel", "SHORT PLAN EXPIRED", "#888888", highs[i]))
-            elif highs[i] >= short_stop:
-                short_setup_pending = False
-                bsl_pending = False
-                bearish_break_after_bsl = False
-                events.append((i, "cancel", "SHORT PLAN INVALID\nSweep high exceeded", BEAR_COLOR, highs[i]))
-            elif short_setup_bar is not None and i > short_setup_bar and highs[i] >= short_entry:
-                short_setup_pending = False
-                short_in_trade = True
-                short_entry_bar = i
-                events.append((i, "entry", f"SHORT TRIGGER\nRisk ref: {RISK_PERCENT:.2f}%", BEAR_COLOR, short_entry))
-
-        # 6) Create new setup on newBearSetup
-        elif not short_in_trade and not short_setup_pending and i in new_bear_setup_idx \
-                and bsl_pending and bearish_break_after_bsl and not ssl_sweep[i] and len(zones) > 0:
-            execution_zone = zones[-1]
-            candidate_entry = execution_zone["ob_bottom"] + (execution_zone["ob_top"] - execution_zone["ob_bottom"]) * (OB_MITIGATION_PCT / 100.0)
-            candidate_stop = short_sweep_high + atr[i] * STOP_BUFFER_ATR
-            candidate_risk = candidate_stop - candidate_entry
-            max_r_target = candidate_entry - candidate_risk * TARGET_RR
-
-            # Use nearest unswept EQL below entry and above close as nearest target (approx: skip EQL scan, use max_r)
-            nearest_target = max_r_target
-
-            if not np.isnan(candidate_stop) and candidate_stop > candidate_entry and nearest_target < candidate_entry:
-                short_entry = candidate_entry
-                short_stop = candidate_stop
-                short_target = nearest_target
-                short_setup_pending = True
-                short_setup_bar = i
-                bsl_pending = False
-                events.append((i, "plan", f"SHORT PLAN\nWait for {OB_MITIGATION_PCT:.2f}% OB retrace", BEAR_COLOR, highs[i]))
-            else:
-                bsl_pending = False
-                bearish_break_after_bsl = False
-                events.append((i, "cancel", "SHORT PLAN CANCELLED", "#888888", highs[i]))
-
-        # 7) While in trade, check stop/target
-        if short_in_trade and short_entry_bar is not None and i > short_entry_bar:
-            if highs[i] >= short_stop:
-                short_in_trade = False
-                events.append((i, "stop", "SHORT STOP HIT", BEAR_COLOR, highs[i]))
-            elif lows[i] <= short_target:
-                short_in_trade = False
-                events.append((i, "target", "SHORT TARGET HIT", EQL_COLOR, lows[i]))
-
-    return events
+    # Map HTF bars to LTF bars via merge_asof (most recent HTF bar <= LTF bar)
+    ltf_times = df_ltf["timestamp"].values
+    htf_df2 = pd.DataFrame({
+        "timestamp": pd.to_datetime(htf_times),
+        "zone": htf_zone,
+        "bull_conf": htf_bull_conf,
+        "bear_conf": htf_bear_conf,
+    })
+    ltf_df2 = pd.DataFrame({"timestamp": pd.to_datetime(ltf_times)})
+    merged = pd.merge_asof(ltf_df2.sort_values("timestamp"), htf_df2.sort_values("timestamp"),
+                           on="timestamp", direction="backward")
+    merged = merged.fillna({"zone": "eq", "bull_conf": False, "bear_conf": False})
+    return merged["zone"].values, merged["bull_conf"].values.astype(bool), merged["bear_conf"].values.astype(bool)
 
 
 # ==================== MAIN ====================
 interval = TF_MAP[tf]
 df = fetch_ohlcv(SYMBOL, interval, lookback)
-
 if df.empty:
     st.error(f"No candles returned for {tf}.")
     st.stop()
@@ -767,7 +629,6 @@ is_one_hour = (tf == "1H")
 
 atr = calc_atr(df)
 avg_vol = pd.Series(df["volume"].values).rolling(VOL_LEN).mean().bfill().values
-
 bull_bos, bear_bos, bos_lines = detect_bos(df)
 trend_dir, trend_lines = compute_dominant_trend(df, is_one_hour)
 liq_levels, bsl_sweep, ssl_sweep = compute_liquidity(df, atr)
@@ -776,12 +637,36 @@ if is_ltf:
     internal_obs = compute_internal_obs(df, atr, avg_vol)
     zones, new_bull_idx, new_bear_idx = compute_zones(df, atr, avg_vol, bull_bos, bear_bos, bsl_sweep, ssl_sweep)
     htf_obs = []
-    short_events = []
+    # MTF Gating: project HTF (1H) context onto LTF bars
+    htf_zone_arr, htf_bull_conf_arr, htf_bear_conf_arr = compute_htf_context_on_ltf(df, "60")
+    # Apply rules to LTF setups
+    validated_long_idx = []
+    validated_short_idx = []
+    blocked_long_idx = []
+    blocked_short_idx = []
+    for idx in new_bull_idx:
+        if idx >= len(df): continue
+        in_discount = (htf_zone_arr[idx] == "discount")
+        conf = htf_bull_conf_arr[idx]
+        if in_discount:
+            validated_long_idx.append((idx, conf))
+        else:
+            blocked_long_idx.append(idx)
+    for idx in new_bear_idx:
+        if idx >= len(df): continue
+        in_premium = (htf_zone_arr[idx] == "premium")
+        conf = htf_bear_conf_arr[idx]
+        if in_premium:
+            validated_short_idx.append((idx, conf))
+        else:
+            blocked_short_idx.append(idx)
 else:
     internal_obs = []
     zones, new_bull_idx, new_bear_idx = [], [], []
     htf_obs = compute_htf_ob_bb(df, bull_bos, bear_bos, atr)
-    short_events = compute_short_plan(df, atr, bsl_sweep, ssl_sweep, bear_bos, [], htf_obs) if is_one_hour else []
+    validated_long_idx = []; validated_short_idx = []
+    blocked_long_idx = []; blocked_short_idx = []
+    htf_zone_arr = np.array(["eq"] * len(df))
 
 # ==================== PLOT ====================
 fig = go.Figure()
@@ -794,13 +679,12 @@ fig.add_trace(go.Candlestick(
 end_x = df["timestamp"].iloc[-1]
 last_close = df["close"].iloc[-1]
 
-# PREMIUM / DISCOUNT (1H & 4H)
+# PREMIUM / DISCOUNT (HTF only)
 if is_htf:
     pd_high = df["high"].tail(PD_LOOKBACK).max()
     pd_low = df["low"].tail(PD_LOOKBACK).min()
     pd_eq = (pd_high + pd_low) / 2.0
     left_x = df["timestamp"].iloc[max(0, len(df) - PD_LOOKBACK)]
-
     fig.add_shape(type="rect", x0=left_x, x1=end_x, y0=pd_eq, y1=pd_high,
                   fillcolor=PREMIUM_COLOR, line=dict(width=0), layer="below")
     fig.add_shape(type="rect", x0=left_x, x1=end_x, y0=pd_low, y1=pd_eq,
@@ -810,13 +694,14 @@ if is_htf:
     fig.add_annotation(x=end_x, y=pd_eq, text="EQ", showarrow=False,
                        font=dict(color="#FFA500", size=10), xanchor="right")
 
-# BOS lines — HTF width 2 (#2), LTF width 1
+# BOS lines
 bos_width = 2 if is_htf else 1
 for b1, b2, lvl, is_bull in bos_lines:
     fig.add_shape(type="line", x0=df["timestamp"].iloc[b1], x1=df["timestamp"].iloc[b2],
-                  y0=lvl, y1=lvl, line=dict(color=(HTF_BULL_COLOR if is_htf else LTF_BULL_COLOR) if is_bull else BEAR_COLOR, width=bos_width))
+                  y0=lvl, y1=lvl,
+                  line=dict(color=(HTF_BULL_COLOR if is_htf else LTF_BULL_COLOR) if is_bull else BEAR_COLOR, width=bos_width))
 
-# (#5) LTF BOS labels
+# BOS labels (LTF only)
 if is_ltf:
     for b1, b2, lvl, is_bull in bos_lines:
         mid = (b1 + b2) // 2
@@ -853,7 +738,7 @@ for z in zones:
                            text="Bullish FVG" if z["dir"] == 1 else "Bearish FVG",
                            showarrow=False, font=dict(color=col, size=9), xanchor="right")
 
-# HTF OB/BB (#1 bull color)
+# HTF OB/BB
 for ob in htf_obs:
     col = HTF_BULL_COLOR if ob["dir"] == 1 else BEAR_COLOR
     fill = "rgba(41,98,255,0.15)" if ob["dir"] == 1 else "rgba(242,54,69,0.15)"
@@ -863,56 +748,49 @@ for ob in htf_obs:
     fig.add_annotation(x=end_x, y=(ob["top"] + ob["bottom"]) / 2,
                        text=ob["type"], showarrow=False, font=dict(color=col, size=10), xanchor="right")
 
-# Trendline
-for a_bar, b_bar, a_price, b_price, col in trend_lines[-1:]:
-    fig.add_shape(type="line", x0=df["timestamp"].iloc[a_bar], x1=df["timestamp"].iloc[b_bar],
-                  y0=a_price, y1=b_price, line=dict(color=col, width=3))
+# Trendline (LTF only — hidden on HTF per rule)
+if is_ltf:
+    for a_bar, b_bar, a_price, b_price, col in trend_lines[-1:]:
+        fig.add_shape(type="line", x0=df["timestamp"].iloc[a_bar], x1=df["timestamp"].iloc[b_bar],
+                      y0=a_price, y1=b_price, line=dict(color=col, width=3))
 
-# EQH / EQL (width 2, exact 0.1 ATR tolerance)
-for lv in liq_levels:
-    if lv["removed"]: continue
-    col = EQH_COLOR if lv["dir"] == 1 else EQL_COLOR
-    end_bar = lv["sweep_bar"] if lv["swept"] and lv["sweep_bar"] is not None else len(df) - 1
-    fig.add_shape(type="line", x0=df["timestamp"].iloc[lv["start_bar"]], x1=df["timestamp"].iloc[end_bar],
-                  y0=lv["price"], y1=lv["price"], line=dict(color=col, width=LIQ_LINE_WIDTH))
-    fig.add_annotation(x=df["timestamp"].iloc[end_bar], y=lv["price"],
-                       text="EQH / BSL" if lv["dir"] == 1 else "EQL / SSL",
-                       showarrow=False, font=dict(color=col, size=9),
-                       yshift=8 if lv["dir"] == 1 else -8)
-    if lv["swept"] and lv["sweep_bar"] is not None:
-        fig.add_annotation(x=df["timestamp"].iloc[lv["sweep_bar"]], y=lv["price"],
-                           text="BSL swept" if lv["dir"] == 1 else "SSL swept",
-                           showarrow=True, arrowhead=2, ax=0, ay=-25 if lv["dir"] == 1 else 25,
-                           font=dict(color="white", size=8), bgcolor=col)
+# EQH / EQL + sweeps (LTF only — hidden on HTF per rule)
+if is_ltf:
+    for lv in liq_levels:
+        if lv["removed"]: continue
+        col = EQH_COLOR if lv["dir"] == 1 else EQL_COLOR
+        end_bar = lv["sweep_bar"] if lv["swept"] and lv["sweep_bar"] is not None else len(df) - 1
+        fig.add_shape(type="line", x0=df["timestamp"].iloc[lv["start_bar"]], x1=df["timestamp"].iloc[end_bar],
+                      y0=lv["price"], y1=lv["price"], line=dict(color=col, width=LIQ_LINE_WIDTH))
+        fig.add_annotation(x=df["timestamp"].iloc[end_bar], y=lv["price"],
+                           text="EQH / BSL" if lv["dir"] == 1 else "EQL / SSL",
+                           showarrow=False, font=dict(color=col, size=9),
+                           yshift=8 if lv["dir"] == 1 else -8)
+        if lv["swept"] and lv["sweep_bar"] is not None:
+            fig.add_annotation(x=df["timestamp"].iloc[lv["sweep_bar"]], y=lv["price"],
+                               text="BSL swept" if lv["dir"] == 1 else "SSL swept",
+                               showarrow=True, arrowhead=2, ax=0, ay=-25 if lv["dir"] == 1 else 25,
+                               font=dict(color="white", size=8), bgcolor=col)
 
-# Setup labels (LTF only)
-for idx in new_bull_idx:
-    if idx < len(df):
-        align = "TREND ALIGNED" if trend_dir == 1 else ("COUNTERTREND" if trend_dir == -1 else "NEUTRAL TREND")
-        col = TREND_BULL if trend_dir == 1 else (TREND_BEAR if trend_dir == -1 else "#888888")
-        fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["low"].iloc[idx],
-                           text=f"BULL OB\n{align}", showarrow=True, arrowhead=2,
-                           font=dict(color="white", size=9), bgcolor=col, yshift=-20)
-
-for idx in new_bear_idx:
-    if idx < len(df):
-        align = "TREND ALIGNED" if trend_dir == -1 else ("COUNTERTREND" if trend_dir == 1 else "NEUTRAL TREND")
-        col = TREND_BEAR if trend_dir == -1 else (TREND_BULL if trend_dir == 1 else "#888888")
-        fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["high"].iloc[idx],
-                           text=f"BEAR OB\n{align}", showarrow=True, arrowhead=2,
-                           font=dict(color="white", size=9), bgcolor=col, yshift=20)
-
-# 1H Sequential Short Execution Plan events (#3)
-for ev in short_events:
-    idx, kind, text, col, price = ev
-    if idx < len(df):
-        is_up = kind == "target"
-        fig.add_annotation(
-            x=df["timestamp"].iloc[idx], y=price,
-            text=text, showarrow=True, arrowhead=2,
-            ax=0, ay=30 if is_up else -30,
-            font=dict(color="white", size=8), bgcolor=col,
-        )
+# Validated vs Blocked LTF setups (MTF gating)
+for idx, conf in validated_long_idx:
+    text = "VALID LONG" + (" + HTF CONFLUENCE" if conf else "")
+    fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["low"].iloc[idx],
+                       text=text, showarrow=True, arrowhead=2,
+                       font=dict(color="white", size=9), bgcolor=TREND_BULL, yshift=-20)
+for idx, conf in validated_short_idx:
+    text = "VALID SHORT" + (" + HTF CONFLUENCE" if conf else "")
+    fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["high"].iloc[idx],
+                       text=text, showarrow=True, arrowhead=2,
+                       font=dict(color="white", size=9), bgcolor=TREND_BEAR, yshift=20)
+for idx in blocked_long_idx:
+    fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["low"].iloc[idx],
+                       text="LONG BLOCKED\n(HTF Premium)", showarrow=True, arrowhead=2,
+                       font=dict(color="white", size=8), bgcolor="#888888", yshift=-25)
+for idx in blocked_short_idx:
+    fig.add_annotation(x=df["timestamp"].iloc[idx], y=df["high"].iloc[idx],
+                       text="SHORT BLOCKED\n(HTF Discount)", showarrow=True, arrowhead=2,
+                       font=dict(color="white", size=8), bgcolor="#888888", yshift=25)
 
 fig.add_hline(y=last_close, line_color="#ef5350",
               annotation_text=f"{last_close:.2f}", annotation_position="top left")
