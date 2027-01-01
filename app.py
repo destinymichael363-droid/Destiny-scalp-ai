@@ -780,21 +780,50 @@ elif page == "Worker":
         st.error(f"Could not import worker.py: {e}")
         st.stop()
 
-    # Show what functions exist in worker.py so we know how to call it
-    funcs = [name for name in dir(worker) if callable(getattr(worker, name)) and not name.startswith("_")]
-    st.caption("worker.py functions found: " + ", ".join(funcs))
+    st.success("worker.py loaded ✅")
 
-    # Try common entry points
-    for entry in ("render", "run", "run_once", "main", "execute", "scan"):
-        if hasattr(worker, entry):
-            st.success(f"Calling worker.{entry}()")
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        if st.button("▶ Scan once"):
             try:
-                getattr(worker, entry)()
+                with st.spinner("Scanning market..."):
+                    worker.scan_once()
+                st.success("scan_once() completed")
             except Exception as e:
-                st.error(f"worker.{entry}() error: {e}")
-            break
-    else:
-        st.warning("worker.py has no known entry point (render / run / run_once / main / execute / scan).")
+                st.error(f"scan_once error: {e}")
+    with col2:
+        if st.button("👁 Monitor positions"):
+            try:
+                with st.spinner("Monitoring open positions..."):
+                    worker.monitor()
+                st.success("monitor() completed")
+            except Exception as e:
+                st.error(f"monitor error: {e}")
+    with col3:
+        if st.button("🤖 Auto Execute"):
+            try:
+                with st.spinner("Running auto_execute..."):
+                    worker.auto_execute()
+                st.success("auto_execute() completed")
+            except Exception as e:
+                st.error(f"auto_execute error: {e}")
+
+    st.divider()
+    st.subheader("Telegram test")
+    if st.button("📨 Send test Telegram alert"):
+        try:
+            worker.send_telegram_alert("Test alert from Destiny AI ✅")
+            st.success("send_telegram_alert() executed — check Telegram.")
+        except Exception as e:
+            st.error(f"send_telegram_alert error: {e}")
+
+    st.divider()
+    st.subheader("Worker state")
+    try:
+        state = worker.load_state() if hasattr(worker, "load_state") else None
+        st.json(state if state else {})
+    except Exception as e:
+        st.warning(f"Could not load state: {e}")
 
 elif page == "Telegram":
     st.title("Telegram")
