@@ -330,12 +330,16 @@ def render_chart():
     frames = _cached_tf(st.session_state.symbol)
     analysis = analyze_market(st.session_state.symbol, frames)
     fig = build_chart(frames, st.session_state.symbol, selected_tf, lookback, analysis)
-    st.write("frames keys:", list(frames.keys())st.write("analysis.reason:", analysis.reason)st.write("bias:", analysis.bias_4h)st.write("pd_high/low/eq:", analysis.pd_high, analysis.pd_low, analysis.pd_eq)
-st.write("htf_zones:", len(analysis.htf_zones) if analysis.htf_zones else 0)
-st.write("ltf_levels:", len(analysis.ltf_levels) if analysis.ltf_levels else 0)
-st.write("internal_obs:", len(analysis.internal_obs) if analysis.internal_obs else 0)
-st.write("setup_15m:", analysis.setup_15m)
-st.write("trendline:", analysis.trendline)
+    st.write("frames keys:", list(frames.keys()))
+    st.write("analysis.reason:", analysis.reason)
+    st.write("bias:", analysis.bias_4h)
+    st.write("pd_high/low/eq:", analysis.pd_high, analysis.pd_low, analysis.pd_eq)
+    st.write("htf_zones:", len(analysis.htf_zones) if analysis.htf_zones else 0)
+    st.write("ltf_levels:", len(analysis.ltf_levels) if analysis.ltf_levels else 0)
+    st.write("internal_obs:", len(analysis.internal_obs) if analysis.internal_obs else 0)
+    st.write("setup_15m:", analysis.setup_15m)
+    st.write("trendline:", analysis.trendline)
+
 
     st.plotly_chart(fig, use_container_width=True, config={
         "scrollZoom": True,
