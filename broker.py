@@ -15,6 +15,9 @@ ACCOUNTS_DIR = DATA_DIR / "accounts"
 
 @dataclass
 class Position:
+    ...
+    opened_at: str
+    at_breakeven: bool = False
     id: str
     symbol: str
     side: str  # "LONG" or "SHORT"
