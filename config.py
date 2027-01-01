@@ -1,4 +1,4 @@
-from __future__ import annotations
+Truee__ import annotations
 
 import os
 
@@ -25,7 +25,7 @@ DEFAULT_RISK_PCT = 1.0
 RR_TARGET = 5.0         # <--- UPDATED TO 1:5 AS REQUESTED
 SL_ATR_BUFFER = 0.5     
 
-USE_SESSION_FILTER = True
+USE_SESSION_FILTER = False
 SESSION_START_UTC = 7   
 SESSION_END_UTC = 16    
 
