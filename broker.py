@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
@@ -19,7 +20,7 @@ ACCOUNTS_DIR = DATA_DIR / "accounts"
 class Position:
     id: str
     symbol: str
-    side: str  # "LONG" or "SHORT"
+    side: str
     entry_price: float
     stop_loss: float
     take_profit: float
@@ -79,7 +80,6 @@ class Account:
         entry_bar_ts: str = "",
     ) -> tuple[bool, str]:
         risk_usd = self.balance * (risk_pct / 100.0)
-
         pos = Position(
             id=f"{symbol}_{side}_{int(datetime.datetime.now().timestamp())}",
             symbol=symbol,
@@ -105,16 +105,67 @@ def _get_account_path(username: str) -> Path:
     return ACCOUNTS_DIR / f"account_{safe_name}.json"
 
 
+# ==================== SUPABASE PERSISTENCE ====================
+
+def _supabase_load_account(username: str):
+    url = os.getenv("SUPABASE_URL", "").strip()
+    key = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+    if not url or not key:
+        return None
+    try:
+        req = urllib.request.Request(
+            f"{url}/rest/v1/scalp_accounts?username=eq.{username}&select=payload",
+            headers={"apikey": key, "Authorization": f"Bearer {key}"},
+            method="GET",
+        )
+        rows = json.loads(urllib.request.urlopen(req, timeout=8).read())
+        if rows and "payload" in rows[0]:
+            return rows[0]["payload"]
+    except Exception as e:
+        log.error(f"Supabase load_account failed: {e}")
+    return None
+
+
+def _supabase_save_account(username: str, payload: dict):
+    url = os.getenv("SUPABASE_URL", "").strip()
+    key = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+    if not url or not key:
+        return
+    try:
+        req = urllib.request.Request(
+            f"{url}/rest/v1/scalp_accounts?on_conflict=username",
+            data=json.dumps([{"username": username, "payload": payload}], default=str).encode(),
+            headers={
+                "apikey": key,
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+                "Prefer": "resolution=merge-duplicates",
+            },
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=8)
+    except Exception as e:
+        log.error(f"Supabase save_account failed: {e}")
+
+
 def load_account(username: str = "default") -> Account:
+    remote = _supabase_load_account(username)
+    if remote:
+        try:
+            return Account.from_dict(remote)
+        except Exception as e:
+            log.error(f"Failed to parse remote account {username}: {e}")
+
     ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
     path = _get_account_path(username)
-
     if path.exists():
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            return Account.from_dict(data)
+            acct = Account.from_dict(data)
+            _supabase_save_account(username, acct.to_dict())
+            return acct
         except Exception as e:
-            log.error(f"Failed to load account {username}: {e}")
+            log.error(f"Failed to load local account {username}: {e}")
 
     new_acct = Account(username=username)
     save_account(username, new_acct)
@@ -122,12 +173,14 @@ def load_account(username: str = "default") -> Account:
 
 
 def save_account(username: str, account: Account) -> None:
+    payload = account.to_dict()
     ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
     path = _get_account_path(username)
     try:
-        path.write_text(json.dumps(account.to_dict(), indent=2, default=str), encoding="utf-8")
+        path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
     except Exception as e:
-        log.error(f"Failed to save account {username}: {e}")
+        log.error(f"Failed to save local account {username}: {e}")
+    _supabase_save_account(username, payload)
 
 
 @contextmanager
@@ -139,26 +192,21 @@ def can_open_new_position(account: Account, symbol: str, side: str, risk_usd: fl
     for pos in account.positions:
         if pos.symbol == symbol:
             return False, f"Already have open position for {symbol}"
-
     if risk_usd > account.balance:
         return False, "Insufficient balance for risk size"
-
     if len(account.positions) >= 5:
         return False, "Maximum concurrent trades reached (5)"
-
     return True, "OK"
 
 
 def close_position(username: str, position_id: str, close_price: float, reason: str) -> None:
     with account_lock(username):
         acct = load_account(username)
-
         pos_to_close = None
         for pos in acct.positions:
             if pos.id == position_id:
                 pos_to_close = pos
                 break
-
         if not pos_to_close:
             return
 
@@ -172,7 +220,6 @@ def close_position(username: str, position_id: str, close_price: float, reason: 
             ) * pos_to_close.risk_usd
 
         acct.balance += pnl
-
         history_entry = pos_to_close.to_dict()
         history_entry.update({
             "close_price": close_price,
@@ -181,63 +228,48 @@ def close_position(username: str, position_id: str, close_price: float, reason: 
             "closed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         })
         acct.trade_history.append(history_entry)
-
         acct.positions.remove(pos_to_close)
         save_account(username, acct)
 
-        log.info(f"Closed {pos_to_close.symbol} {pos_to_close.side} | PnL: ${pnl:.2f} | Balance: ${acct.balance:.2f}")
 
-
-# ==================== VIRTUAL ACCOUNT GENERATOR / BALANCE MANAGER ====================
+# ==================== VIRTUAL ACCOUNT GENERATOR ====================
 
 def create_virtual_account(username: str, starting_balance: float = 10000.0) -> Account:
-    ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
     path = _get_account_path(username)
-
-    if path.exists():
+    if _supabase_load_account(username) or path.exists():
         return load_account(username)
-
     acct = Account(username=username, starting_balance=starting_balance, balance=starting_balance)
     save_account(username, acct)
-    log.info(f"Created virtual account {username} with ${starting_balance:,.2f}")
     return acct
 
 
 def increase_balance(username: str, amount: float) -> Account:
-    with account_lock(username):
-        acct = load_account(username)
-        acct.balance += float(amount)
-        acct.starting_balance += float(amount)
-        save_account(username, acct)
-        log.info(f"Increased {username} balance by ${amount:,.2f} → ${acct.balance:,.2f}")
-        return acct
+    acct = load_account(username)
+    acct.balance += float(amount)
+    acct.starting_balance += float(amount)
+    save_account(username, acct)
+    return acct
 
 
 def set_balance(username: str, new_balance: float) -> Account:
-    with account_lock(username):
-        acct = load_account(username)
-        acct.balance = float(new_balance)
-        save_account(username, acct)
-        return acct
+    acct = load_account(username)
+    acct.balance = float(new_balance)
+    save_account(username, acct)
+    return acct
 
 
 def reset_account(username: str, starting_balance: float = 10000.0) -> Account:
-    with account_lock(username):
-        acct = Account(username=username, starting_balance=starting_balance, balance=starting_balance)
-        save_account(username, acct)
-        log.info(f"Reset account {username} to ${starting_balance:,.2f}")
-        return acct
+    acct = Account(username=username, starting_balance=starting_balance, balance=starting_balance)
+    save_account(username, acct)
+    return acct
 
 
 def list_accounts() -> list[str]:
     names = set()
-
-    # Local files
     ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
     for p in ACCOUNTS_DIR.glob("account_*.json"):
         names.add(p.stem.replace("account_", ""))
 
-    # Supabase accounts
     url = os.getenv("SUPABASE_URL", "").strip()
     key = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
     if url and key:
@@ -253,5 +285,4 @@ def list_accounts() -> list[str]:
                     names.add(r["username"])
         except Exception as e:
             log.error(f"Supabase list_accounts failed: {e}")
-
     return sorted(names)
