@@ -86,12 +86,6 @@ def auto_execute(signal, traders: list[str], state: dict) -> str:
         return "no_trader"
     executed = []
 
-    send_telegram_alert(
-        os.getenv("TELEGRAM_TOKEN"),
-        os.getenv("TELEGRAM_CHAT_ID"),
-        f"🟢 OPENED {signal.symbol} {signal.direction} @ {signal.entry}",
-    )
-
     entry_bar_ts = ""
     if hasattr(signal, "bar_time") and signal.bar_time is not None:
         try:
@@ -106,6 +100,7 @@ def auto_execute(signal, traders: list[str], state: dict) -> str:
                 risk_usd = acct.balance * (DEFAULT_RISK_PCT / 100.0)
                 allowed, why = can_open_new_position(acct, signal.symbol, signal.direction, risk_usd)
                 if not allowed:
+                    log.info(f"[{user}] blocked opening {signal.symbol}: {why}")
                     continue
 
                 ok, msg = acct.open_position(
@@ -121,6 +116,11 @@ def auto_execute(signal, traders: list[str], state: dict) -> str:
                 if ok:
                     save_account(user, acct)
                     executed.append(user)
+                    send_telegram_alert(
+                        os.getenv("TELEGRAM_TOKEN"),
+                        os.getenv("TELEGRAM_CHAT_ID"),
+                        f"🟢 OPENED {signal.symbol} {signal.direction} @ {signal.entry}",
+                    )
         except Exception:
             log.exception("Exec failed for %s", user)
 
@@ -144,7 +144,6 @@ def monitor(traders: list[str], price_bars: dict[str, pd.DataFrame]) -> None:
                     if df is None or df.empty or len(df) < 2:
                         continue
 
-                    # Use last completed bar (index -2)
                     last_bar = df.iloc[-2]
                     bar_time = df.index[-2]
 
@@ -257,19 +256,37 @@ def scan_once() -> dict:
 
             if analysis.signal:
                 status = auto_execute(analysis.signal, traders, state)
-                signals.append({
-                    "symbol": symbol,
-                    "direction": analysis.signal.direction,
-                    "entry": analysis.signal.entry,
-                    "sl": analysis.signal.stop_loss,
-                    "tp": analysis.signal.take_profit,
-                    "reason": analysis.signal.reason,
-                    "time": analysis.signal.bar_time,
-                    "status": status,
-                })
+                sig_key = (
+                    symbol,
+                    analysis.signal.direction,
+                    round(float(analysis.signal.entry), 4),
+                    str(analysis.signal.bar_time),
+                )
+                existing_keys = {
+                    (
+                        s["symbol"],
+                        s["direction"],
+                        round(float(s["entry"]), 4),
+                        str(s["time"]),
+                    )
+                    for s in signals
+                }
+                if sig_key not in existing_keys:
+                    signals.append({
+                        "symbol": symbol,
+                        "direction": analysis.signal.direction,
+                        "entry": analysis.signal.entry,
+                        "sl": analysis.signal.stop_loss,
+                        "tp": analysis.signal.take_profit,
+                        "reason": analysis.signal.reason,
+                        "time": analysis.signal.bar_time,
+                        "status": status,
+                    })
                 log.info("[%s] SIGNAL %s | %s", symbol, analysis.signal.direction, status)
             else:
-                if analysis.reason not in ("outside session", "1H neutral", "no 15M setup (sweep/BOS/OB/Mitigation)"):
+                if analysis.reason not in (
+                    "outside session", "1H neutral", "no 15M setup (sweep/BOS/OB/Mitigation)"
+                ):
                     warnings.append(f"{name}: {analysis.reason}")
         except Exception as e:
             log.exception("Scan failed for %s", symbol)
@@ -290,8 +307,12 @@ def run_forever() -> None:
     while True:
         try:
             state = scan_once()
-            log.info("Cycle %d done | %d signals | %d warnings",
-                     state["cycle_count"], len(state["signals"]), len(state["warnings"]))
+            log.info(
+                "Cycle %d done | %d signals | %d warnings",
+                state["cycle_count"],
+                len(state["signals"]),
+                len(state["warnings"]),
+            )
         except Exception:
             log.exception("Cycle crashed")
         time.sleep(POLL_INTERVAL_SEC)
