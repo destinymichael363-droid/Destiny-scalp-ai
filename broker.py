@@ -6,7 +6,7 @@ import os
 from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
-from typing import Iterator, Any
+from typing import Iterator
 import datetime
 
 log = logging.getLogger("scalp_broker")
@@ -28,6 +28,7 @@ class Position:
     reason: str
     opened_at: str
     at_breakeven: bool = False
+    entry_bar_ts: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -55,9 +56,12 @@ class Account:
         acct = cls(username=data.get("username", "default"))
         acct.starting_balance = data.get("starting_balance", 10000.0)
         acct.balance = data.get("balance", 10000.0)
-        # Backfill at_breakeven for older saved positions
         acct.positions = [
-            Position(**{**p, "at_breakeven": p.get("at_breakeven", False)})
+            Position(**{
+                **p,
+                "at_breakeven": p.get("at_breakeven", False),
+                "entry_bar_ts": p.get("entry_bar_ts", ""),
+            })
             for p in data.get("positions", [])
         ]
         acct.trade_history = data.get("trade_history", [])
@@ -72,6 +76,7 @@ class Account:
         take_profit: float,
         risk_pct: float,
         reason: str,
+        entry_bar_ts: str = "",
     ) -> tuple[bool, str]:
         risk_usd = self.balance * (risk_pct / 100.0)
 
@@ -87,6 +92,7 @@ class Account:
             reason=reason,
             opened_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
             at_breakeven=False,
+            entry_bar_ts=entry_bar_ts,
         )
         self.positions.append(pos)
         return True, "Opened successfully"
