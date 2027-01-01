@@ -1,20 +1,5 @@
-import streamlit as st
 import os
-
-# --- Bridge Streamlit secrets into env vars that worker.py expects ---
-try:
-    if st.secrets.get("TELEGRAM_BOT_TOKEN"):
-        os.environ["TELEGRAM_TOKEN"] = str(st.secrets["TELEGRAM_BOT_TOKEN"])
-    elif st.secrets.get("TELEGRAM_TOKEN"):
-        os.environ["TELEGRAM_TOKEN"] = str(st.secrets["TELEGRAM_TOKEN"])
-
-    if st.secrets.get("TELEGRAM_CHAT_ID"):
-        os.environ["TELEGRAM_CHAT_ID"] = str(st.secrets["TELEGRAM_CHAT_ID"])
-
-    # Set your personal virtual account username here (so trades go to YOUR account)
-    os.environ.setdefault("AUTO_EXEC_USERS", "destiny")   # <-- change to your desired username
-except Exception:
-    pass
+import streamlit as st
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
@@ -26,7 +11,30 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# --- Sidebar navigation ---
+# ==================== BRIDGE STREAMLIT SECRETS -> ENV ====================
+try:
+    # Telegram (worker.py reads TELEGRAM_TOKEN, app reads TELEGRAM_BOT_TOKEN)
+    if st.secrets.get("TELEGRAM_BOT_TOKEN"):
+        os.environ["TELEGRAM_TOKEN"] = str(st.secrets["TELEGRAM_BOT_TOKEN"])
+        os.environ["TELEGRAM_BOT_TOKEN"] = str(st.secrets["TELEGRAM_BOT_TOKEN"])
+    elif st.secrets.get("TELEGRAM_TOKEN"):
+        os.environ["TELEGRAM_TOKEN"] = str(st.secrets["TELEGRAM_TOKEN"])
+        os.environ["TELEGRAM_BOT_TOKEN"] = str(st.secrets["TELEGRAM_TOKEN"])
+
+    if st.secrets.get("TELEGRAM_CHAT_ID"):
+        os.environ["TELEGRAM_CHAT_ID"] = str(st.secrets["TELEGRAM_CHAT_ID"])
+
+    if st.secrets.get("TWELVE_DATA_API_KEY"):
+        os.environ["TWELVE_DATA_API_KEY"] = str(st.secrets["TWELVE_DATA_API_KEY"])
+
+    if st.secrets.get("AUTO_EXEC_USERS"):
+        os.environ["AUTO_EXEC_USERS"] = str(st.secrets["AUTO_EXEC_USERS"])
+    else:
+        os.environ.setdefault("AUTO_EXEC_USERS", "destiny")
+except Exception:
+    pass
+
+# ==================== SIDEBAR ====================
 with st.sidebar:
     st.header("Destiny AI · Scalp")
     st.caption("Sidebar restored ✅")
@@ -39,7 +47,6 @@ with st.sidebar:
     )
     st.divider()
     st.caption("v1 · Destiny AI")
-
 
 # ==================== SHARED CONSTANTS ====================
 TF_MAP = {"5M": "5m", "15M": "15m", "1H": "60", "4H": "240"}
@@ -88,7 +95,7 @@ DISCOUNT_COLOR = "rgba(8,153,129,0.10)"
 EQ_COLOR = "rgba(255,165,0,0.75)"
 
 
-# ==================== DATA + ENGINE FUNCTIONS ====================
+# ==================== DATA FETCH ====================
 @st.cache_data(ttl=60)
 def fetch_ohlcv(symbol: str, interval: str, limit: int):
     errors = []
@@ -155,6 +162,7 @@ def fetch_ohlcv(symbol: str, interval: str, limit: int):
     return pd.DataFrame()
 
 
+# ==================== ENGINE HELPERS ====================
 def calc_atr(df, length=ATR_LEN):
     prev_close = df["close"].shift(1)
     tr = pd.concat([
@@ -208,8 +216,7 @@ def compute_liquidity(df, atr):
                                "start_bar": prior_lo_bar, "swept": False, "removed": False, "sweep_bar": None})
                 if len(levels) > LIQ_MAX_LEVELS: levels.pop(0)
             prior_lo = pl[i]; prior_lo_bar = pb
-    bsl_sweep = np.zeros(n, bool)
-    ssl_sweep = np.zeros(n, bool)
+    bsl_sweep = np.zeros(n, bool); ssl_sweep = np.zeros(n, bool)
     for i in range(n):
         for lv in levels:
             if lv["removed"] or i <= lv["pivot_bar"]: continue
@@ -785,7 +792,19 @@ if page == "Chart":
 
 elif page == "Signals":
     st.title("Signals")
-    st.info("Signals page — wire to signals.py when ready.")
+    try:
+        import worker
+        state = worker.load_state()
+        signals = state.get("signals", [])
+        if not signals:
+            st.info("No signals generated yet. Run a cycle in the Worker tab.")
+        else:
+            st.dataframe(pd.DataFrame(signals))
+        if state.get("warnings"):
+            st.warning("Warnings: " + " | ".join(state["warnings"]))
+        st.caption(f"Last scan: {state.get('last_scan_utc', '—')} | Cycle: {state.get('cycle_count', 0)}")
+    except Exception as e:
+        st.error(f"Signals error: {e}")
 
 elif page == "Worker":
     st.title("Worker / Executor")
@@ -796,11 +815,10 @@ elif page == "Worker":
         st.stop()
 
     st.success("worker.py loaded ✅")
-
     try:
-        st.write("Traders:", worker.discover_traders() or "⚠️ none (set AUTO_EXEC_USERS)")
+        st.write("Active traders:", worker.discover_traders() or "⚠️ none — set AUTO_EXEC_USERS in secrets")
     except Exception as e:
-        st.warning(f"discover_traders: {e}")
+        st.warning(f"discover_traders error: {e}")
 
     if st.button("▶ Run full cycle (scan + monitor + execute)"):
         with st.spinner("Running scan_once..."):
@@ -810,18 +828,74 @@ elif page == "Worker":
                 st.json(state)
             except Exception as e:
                 st.error(f"{type(e).__name__}: {e}")
+
+    st.divider()
+    if st.button("📨 Send test Telegram"):
+        try:
+            import worker as w
+            w.send_telegram_alert(
+                os.getenv("TELEGRAM_TOKEN"),
+                os.getenv("TELEGRAM_CHAT_ID"),
+                "Test alert from Destiny AI ✅",
+            )
+            st.success("Telegram send triggered — check your Telegram.")
+        except Exception as e:
+            st.error(f"Telegram error: {e}")
+
+elif page == "Telegram":
+    st.title("Telegram")
+    token = os.getenv("TELEGRAM_TOKEN", "")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
+    st.write("Token:", "✅ present" if token else "❌ missing")
+    st.write("Chat ID:", "✅ present" if chat_id else "❌ missing")
+    if st.button("Send test message"):
+        try:
+            r = requests.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id": chat_id, "text": "Test from Destiny AI ✅"},
+                timeout=10,
+            )
+            st.write(r.json())
+        except Exception as e:
+            st.error(f"Telegram error: {e}")
+
 elif page == "Account":
     st.title("Virtual Account")
     try:
-        import scalp_broker
-        acct = scalp_broker.load_account("default")
-        col1, col2, col3 = st.columns(3)
-        col1.metric("Balance", f"${acct.balance:,.2f}")
-        col2.metric("Open Positions", len(acct.positions))
-        col3.metric("Trades Closed", len(acct.trade_history))
+        import broker
+        username = os.getenv("AUTO_EXEC_USERS", "destiny").split(",")[0].strip() or "default"
+        acct = broker.load_account(username)
+        st.caption(f"Account: {username}")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Balance", f"${acct.balance:,.2f}")
+        c2.metric("Open Positions", len(acct.positions))
+        c3.metric("Closed Trades", len(acct.trade_history))
+
+        st.subheader("Open Positions")
+        if acct.positions:
+            st.dataframe(pd.DataFrame([p.to_dict() for p in acct.positions]))
+        else:
+            st.info("No open positions.")
+
+        st.subheader("Trade History")
+        if acct.trade_history:
+            st.dataframe(pd.DataFrame(acct.trade_history))
+        else:
+            st.info("No closed trades yet.")
     except Exception as e:
-        st.error(f"Broker error: {e}")
+        st.error(f"Account error: {e}")
 
 elif page == "Settings":
     st.title("Settings")
-    st.write("Settings page — add your preferences here.")
+    st.write("**Active configuration**")
+    st.json({
+        "AUTO_EXEC_USERS": os.getenv("AUTO_EXEC_USERS", ""),
+        "TELEGRAM_TOKEN set": bool(os.getenv("TELEGRAM_TOKEN")),
+        "TELEGRAM_CHAT_ID set": bool(os.getenv("TELEGRAM_CHAT_ID")),
+        "TWELVE_DATA_API_KEY set": bool(os.getenv("TWELVE_DATA_API_KEY")),
+        "TF_MAP": TF_MAP,
+        "SYMBOL": SYMBOL,
+        "INTERNAL_LOOKBACK": INTERNAL_LOOKBACK,
+        "LIQ_SWING_LEN": LIQ_SWING_LEN,
+        "EQUAL_TOL_ATR": EQUAL_TOL_ATR,
+    })
