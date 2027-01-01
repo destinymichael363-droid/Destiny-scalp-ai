@@ -783,7 +783,7 @@ def render_chart():
                   annotation_text=f"{last_close:.2f}", annotation_position="top left")
     fig.update_layout(template="plotly_dark", xaxis_rangeslider_visible=False,
                       height=650, margin=dict(l=10, r=10, t=30, b=10), showlegend=False)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
 
 # ==================== PAGE ROUTER ====================
