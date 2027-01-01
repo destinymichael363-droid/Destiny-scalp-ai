@@ -861,29 +861,82 @@ elif page == "Telegram":
 
 elif page == "Account":
     st.title("Virtual Account")
-    try:
-        import broker
-        username = os.getenv("AUTO_EXEC_USERS", "destiny").split(",")[0].strip() or "default"
-        acct = broker.load_account(username)
-        st.caption(f"Account: {username}")
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Balance", f"${acct.balance:,.2f}")
-        c2.metric("Open Positions", len(acct.positions))
-        c3.metric("Closed Trades", len(acct.trade_history))
+    import broker
 
-        st.subheader("Open Positions")
-        if acct.positions:
-            st.dataframe(pd.DataFrame([p.to_dict() for p in acct.positions]))
-        else:
-            st.info("No open positions.")
+    username = os.getenv("AUTO_EXEC_USERS", "destiny").split(",")[0].strip() or "default"
+    acct = broker.load_account(username)
 
-        st.subheader("Trade History")
-        if acct.trade_history:
-            st.dataframe(pd.DataFrame(acct.trade_history))
-        else:
-            st.info("No closed trades yet.")
-    except Exception as e:
-        st.error(f"Account error: {e}")
+    st.caption(f"Active account: {username}")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Balance", f"${acct.balance:,.2f}")
+    c2.metric("Open Positions", len(acct.positions))
+    c3.metric("Closed Trades", len(acct.trade_history))
+
+    st.subheader("Open Positions")
+    if acct.positions:
+        st.dataframe(pd.DataFrame([p.to_dict() for p in acct.positions]))
+    else:
+        st.info("No open positions.")
+
+    st.subheader("Trade History")
+    if acct.trade_history:
+        st.dataframe(pd.DataFrame(acct.trade_history))
+    else:
+        st.info("No closed trades yet.")
+
+    st.divider()
+    st.subheader("⚡ Virtual Account Generator / Balance Manager")
+
+    tab1, tab2, tab3, tab4 = st.tabs(["Create / Top-Up", "Set Balance", "Reset", "All Accounts"])
+
+    with tab1:
+        col1, col2 = st.columns(2)
+        with col1:
+            new_user = st.text_input("New account username", value="")
+            start_bal = st.number_input("Starting balance ($)", min_value=100.0, value=10000.0, step=1000.0)
+            if st.button("Create virtual account"):
+                if not new_user.strip():
+                    st.warning("Enter a username.")
+                else:
+                    broker.create_virtual_account(new_user.strip(), start_bal)
+                    st.success(f"Account '{new_user}' created with ${start_bal:,.2f}")
+
+        with col2:
+            target_user = st.text_input("Account to top-up", value=username)
+            topup_amt = st.number_input("Amount to add ($)", min_value=10.0, value=5000.0, step=500.0)
+            if st.button("➕ Increase balance"):
+                broker.increase_balance(target_user.strip(), topup_amt)
+                st.success(f"Added ${topup_amt:,.2f} to '{target_user}'")
+
+    with tab2:
+        target_user2 = st.text_input("Account username", value=username, key="setbal_user")
+        new_bal = st.number_input("New balance ($)", min_value=0.0, value=float(acct.balance), step=1000.0, key="setbal_amt")
+        if st.button("Set balance"):
+            broker.set_balance(target_user2.strip(), new_bal)
+            st.success(f"Balance for '{target_user2}' set to ${new_bal:,.2f}")
+
+    with tab3:
+        target_user3 = st.text_input("Account to reset", value=username, key="reset_user")
+        reset_bal = st.number_input("Reset starting balance ($)", min_value=100.0, value=10000.0, step=1000.0, key="reset_amt")
+        if st.button("🔄 Reset account"):
+            broker.reset_account(target_user3.strip(), reset_bal)
+            st.success(f"Account '{target_user3}' reset to ${reset_bal:,.2f}")
+
+    with tab4:
+        accounts = broker.list_accounts()
+        st.write("Accounts found:", accounts)
+        if accounts:
+            rows = []
+            for u in accounts:
+                a = broker.load_account(u)
+                rows.append({
+                    "username": a.username,
+                    "balance": a.balance,
+                    "starting_balance": a.starting_balance,
+                    "open_positions": len(a.positions),
+                    "closed_trades": len(a.trade_history),
+                })
+            st.dataframe(pd.DataFrame(rows))
 
 elif page == "Settings":
     st.title("Settings")
