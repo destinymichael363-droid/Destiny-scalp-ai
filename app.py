@@ -792,56 +792,39 @@ elif page == "Worker":
 
     try:
         import worker
-        import inspect
     except Exception as e:
         st.error(f"Could not import worker.py: {e}")
         st.stop()
 
     st.success("worker.py loaded ✅")
 
-    # --- show exact signatures of key functions ---
-    for fname in ["scan_once", "monitor", "auto_execute", "send_telegram_alert", "load_state"]:
-        if hasattr(worker, fname):
-            fn = getattr(worker, fname)
+    # show traders discovered
+    try:
+        traders = worker.discover_traders()
+        st.write("Active traders (virtual accounts):", traders or "⚠️ none — set AUTO_EXEC_USERS in secrets")
+    except Exception as e:
+        st.warning(f"discover_traders error: {e}")
+
+    if st.button("▶ Run full cycle (scan + monitor + execute)"):
+        with st.spinner("Running scan_once..."):
             try:
-                sig = str(inspect.signature(fn))
-            except Exception:
-                sig = "(?)"
-            st.code(f"{fname}{sig}")
-        else:
-            st.warning(f"{fname} NOT found in worker.py")
-
-    st.divider()
-
-    # --- call with safe error handling ---
-    c1, c2, c3 = st.columns(3)
-
-    with c1:
-        if st.button("▶ Scan once"):
-            try:
-                with st.spinner("Scanning..."):
-                    res = worker.scan_once()
-                st.success(f"scan_once completed → {res}")
+                state = worker.scan_once()
+                st.success("Cycle completed ✅")
+                st.json(state)
             except Exception as e:
                 st.error(f"scan_once error: {type(e).__name__}: {e}")
 
-    with c2:
-        if st.button("👁 Monitor"):
-            try:
-                with st.spinner("Monitoring..."):
-                    res = worker.monitor()
-                st.success(f"monitor completed → {res}")
-            except Exception as e:
-                st.error(f"monitor error: {type(e).__name__}: {e}")
-
-    with c3:
-        if st.button("🤖 Auto Execute"):
-            try:
-                with st.spinner("Auto executing..."):
-                    res = worker.auto_execute()
-                st.success(f"auto_execute completed → {res}")
-            except Exception as e:
-                st.error(f"auto_execute error: {type(e).__name__}: {e}")
+    st.divider()
+    if st.button("📨 Send test Telegram"):
+        try:
+            worker.send_telegram_alert(
+                os.getenv("TELEGRAM_TOKEN"),
+                os.getenv("TELEGRAM_CHAT_ID"),
+                "Test alert from Destiny AI ✅",
+            )
+            st.success("Telegram send triggered — check your Telegram.")
+        except Exception as e:
+            st.error(f"Telegram error: {e}")
 
 elif page == "Telegram":
     st.title("Telegram")
