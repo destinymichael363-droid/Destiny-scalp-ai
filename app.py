@@ -147,7 +147,8 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
     df = df.tail(lookback_bars)
     x = pd.to_datetime(df.index)
 
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.8, 0.2], vertical_spacing=0.03)
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True,
+                        row_heights=[0.8, 0.2], vertical_spacing=0.03)
 
     fig.add_trace(go.Candlestick(
         x=x, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
@@ -173,65 +174,113 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
         row=1, col=1
     )
 
-    # -------- HTF P/D + HTF OB/BB only on 1H or 4H --------
-    if CORE_OK and selected_tf in ("1H", "4H") and analysis is not None:
-        # P/D zone
-        if analysis.pd_high is not None and analysis.pd_low is not None and analysis.pd_eq is not None:
-            fig.add_hrect(
-                y0=analysis.pd_eq, y1=analysis.pd_high,
-                fillcolor="rgba(242,54,69,0.12)",
-                line=dict(color="#F23645", width=1, dash="dot"),
-                row=1, col=1
-            )
-            fig.add_hrect(
-                y0=analysis.pd_low, y1=analysis.pd_eq,
-                fillcolor="rgba(8,153,129,0.12)",
-                line=dict(color="#089981", width=1, dash="dot"),
-                row=1, col=1
-            )
-            fig.add_hline(
-                y=analysis.pd_eq,
-                line=dict(color="orange", width=1.5),
-                row=1, col=1
-            )
+    if CORE_OK and analysis is not None:
+        # P/D + HTF OB/BB + trendline only on 1H/4H
+        if selected_tf in ("1H", "4H"):
+            if analysis.pd_high and analysis.pd_low and analysis.pd_eq:
+                fig.add_hrect(y0=analysis.pd_eq, y1=analysis.pd_high,
+                              fillcolor="rgba(242,54,69,0.12)",
+                              line=dict(color="#F23645", width=1, dash="dot"),
+                              row=1, col=1)
+                fig.add_hrect(y0=analysis.pd_low, y1=analysis.pd_eq,
+                              fillcolor="rgba(8,153,129,0.12)",
+                              line=dict(color="#089981", width=1, dash="dot"),
+                              row=1, col=1)
+                fig.add_hline(y=analysis.pd_eq,
+                              line=dict(color="orange", width=1.5),
+                              row=1, col=1)
 
-        # HTF OB/BB zones
-        df_htf = frames.get(selected_tf)
-        if df_htf is not None and not df_htf.empty:
-            zones_htf = detect_htf_zones(df_htf)
-            for z in zones_htf:
-                color = "rgba(8,153,129,0.2)" if z.direction == 1 else "rgba(242,54,69,0.2)"
-                border = "#089981" if z.direction == 1 else "#F23645"
-                x0_value = z.start_time if z.start_time is not None else df.index[0]
-                fig.add_shape(
-                    type="rect",
-                    x0=x0_value,
-                    x1=df.index[-1],
-                    y0=z.low,
-                    y1=z.high,
-                    fillcolor=color,
-                    line=dict(color=border, width=1),
-                    layer="below"
-                )
+            if analysis.htf_zones:
+                for z in analysis.htf_zones:
+                    if z.is_breaker:
+                        color = "rgba(160,160,160,0.2)"
+                        border = "gray"
+                        label = "Bullish BB" if z.direction == 1 else "Bearish BB"
+                    else:
+                        color = "rgba(8,153,129,0.2)" if z.direction == 1 else "rgba(242,54,69,0.2)"
+                        border = "#089981" if z.direction == 1 else "#F23645"
+                        label = "Bullish OB" if z.direction == 1 else "Bearish OB"
+                    x0_value = z.start_time if z.start_time is not None else df.index[0]
+                    fig.add_shape(type="rect", x0=x0_value, x1=df.index[-1],
+                                  y0=z.low, y1=z.high,
+                                  fillcolor=color,
+                                  line=dict(color=border, width=1),
+                                  layer="below")
+                    fig.add_annotation(x=df.index[-1], y=(z.low + z.high) / 2,
+                                       text=label, showarrow=False,
+                                       font=dict(color=border, size=10),
+                                       row=1, col=1)
 
-    # -------- LTF OB setup only on 15M / 5M --------
-    if CORE_OK and selected_tf in ("15M", "5M") and analysis and analysis.setup_15m:
-        setup = analysis.setup_15m
-        box_height = abs(setup["ob_high"] - setup["ob_low"])
-        if box_height < (current_price * 0.002):
-            mid = (setup["ob_high"] + setup["ob_low"]) / 2
-            y0 = mid - (current_price * 0.001)
-            y1 = mid + (current_price * 0.001)
-        else:
-            y0 = setup["ob_low"]
-            y1 = setup["ob_high"]
+            if analysis.trendline:
+                tl = analysis.trendline
+                fig.add_shape(type="line",
+                              x0=df.index[tl["x1"]], y0=tl["y1"],
+                              x1=df.index[tl["x2"]], y1=tl["y2"],
+                              line=dict(color="#00C853" if tl["type"] == "bullish" else "#F23645", width=2),
+                              row=1, col=1)
 
-        fig.add_hrect(
-            y0=y0, y1=y1,
-            fillcolor="rgba(38,166,154,0.3)",
-            line=dict(color="#26a69a", width=2),
-            row=1, col=1
-        )
+        # LTF levels + sweep labels + BOS lines + LTF OB + internal OB on 5M/15M
+        if selected_tf in ("15M", "5M"):
+            if analysis.ltf_levels:
+                for lv in analysis.ltf_levels:
+                    fig.add_hline(y=lv["price"],
+                                  line=dict(color="#F23645" if lv["direction"] == 1 else "#089981",
+                                            width=1, dash="dash"),
+                                  row=1, col=1)
+
+            if analysis.sweep_labels:
+                for s in analysis.sweep_labels:
+                    fig.add_annotation(x=df.index[s["idx"]], y=s["price"],
+                                       text=s["type"], showarrow=True,
+                                       arrowhead=2, arrowcolor="#F23645" if "BSL" in s["type"] else "#089981",
+                                       font=dict(color="white", size=10),
+                                       bgcolor="#F23645" if "BSL" in s["type"] else "#089981",
+                                       row=1, col=1)
+
+            if analysis.bos_lines:
+                for b in analysis.bos_lines:
+                    fig.add_shape(type="line",
+                                  x0=df.index[b["pivot_idx"]], x1=df.index[b["bos_idx"]],
+                                  y0=b["price"], y1=b["price"],
+                                  line=dict(color="#26a69a" if b["direction"] == 1 else "#ef5350",
+                                            width=1.5),
+                                  row=1, col=1)
+
+            if analysis.setup_15m:
+                setup = analysis.setup_15m
+                box_height = abs(setup["ob_high"] - setup["ob_low"])
+                if box_height < (current_price * 0.002):
+                    mid = (setup["ob_high"] + setup["ob_low"]) / 2
+                    y0 = mid - (current_price * 0.001)
+                    y1 = mid + (current_price * 0.001)
+                else:
+                    y0 = setup["ob_low"]
+                    y1 = setup["ob_high"]
+
+                fig.add_hrect(y0=y0, y1=y1,
+                              fillcolor="rgba(38,166,154,0.3)",
+                              line=dict(color="#26a69a", width=2),
+                              row=1, col=1)
+                fig.add_annotation(x=df.index[-1], y=(y0 + y1) / 2,
+                                   text="OB" + (" + FVG" if setup.get("has_fvg") else ""),
+                                   showarrow=False, font=dict(color="#26a69a", size=11),
+                                   row=1, col=1)
+
+            if analysis.internal_obs:
+                for ob in analysis.internal_obs:
+                    color = "rgba(38,166,154,0.18)" if ob["direction"] == 1 else "rgba(242,54,69,0.18)"
+                    border = "#26a69a" if ob["direction"] == 1 else "#F23645"
+                    label = "Internal Bull OB" if ob["direction"] == 1 else "Internal Bear OB"
+                    fig.add_shape(type="rect",
+                                  x0=ob["start_time"], x1=df.index[-1],
+                                  y0=ob["low"], y1=ob["high"],
+                                  fillcolor=color,
+                                  line=dict(color=border, width=1, dash="dot"),
+                                  layer="below")
+                    fig.add_annotation(x=df.index[-1], y=(ob["low"] + ob["high"]) / 2,
+                                       text=label, showarrow=False,
+                                       font=dict(color=border, size=9),
+                                       row=1, col=1)
 
     fig.update_layout(
         template="plotly_dark", height=750, xaxis_rangeslider_visible=False,
