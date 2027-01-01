@@ -186,3 +186,61 @@ def close_position(username: str, position_id: str, close_price: float, reason: 
         save_account(username, acct)
 
         log.info(f"Closed {pos_to_close.symbol} {pos_to_close.side} | PnL: ${pnl:.2f} | Balance: ${acct.balance:.2f}")
+def create_virtual_account(username: str, starting_balance: float = 10000.0) -> Account:
+    """
+    Creates a new virtual account with a custom starting balance.
+    If it already exists, returns the existing one untouched.
+    """
+    ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
+    path = _get_account_path(username)
+
+    if path.exists():
+        return load_account(username)
+
+    acct = Account(username=username, starting_balance=starting_balance, balance=starting_balance)
+    save_account(username, acct)
+    log.info(f"Created virtual account {username} with ${starting_balance:,.2f}")
+    return acct
+
+
+def increase_balance(username: str, amount: float) -> Account:
+    """
+    Adds funds to both balance and starting_balance (so PnL % remains meaningful).
+    """
+    with account_lock(username):
+        acct = load_account(username)
+        acct.balance += float(amount)
+        acct.starting_balance += float(amount)
+        save_account(username, acct)
+        log.info(f"Increased {username} balance by ${amount:,.2f} → ${acct.balance:,.2f}")
+        return acct
+
+
+def set_balance(username: str, new_balance: float) -> Account:
+    """
+    Sets the balance directly (for resets or manual adjustments).
+    """
+    with account_lock(username):
+        acct = load_account(username)
+        acct.balance = float(new_balance)
+        save_account(username, acct)
+        return acct
+
+
+def reset_account(username: str, starting_balance: float = 10000.0) -> Account:
+    """
+    Wipes positions, trade history, and resets balance to starting_balance.
+    """
+    with account_lock(username):
+        acct = Account(username=username, starting_balance=starting_balance, balance=starting_balance)
+        save_account(username, acct)
+        log.info(f"Reset account {username} to ${starting_balance:,.2f}")
+        return acct
+
+
+def list_accounts() -> list[str]:
+    ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
+    names = []
+    for p in ACCOUNTS_DIR.glob("account_*.json"):
+        names.append(p.stem.replace("account_", ""))
+    return sorted(names)
