@@ -773,7 +773,28 @@ elif page == "Signals":
 
 elif page == "Worker":
     st.title("Worker / Executor")
-    st.info("Worker page — wire to worker.py when ready.")
+
+    try:
+        import worker
+    except Exception as e:
+        st.error(f"Could not import worker.py: {e}")
+        st.stop()
+
+    # Show what functions exist in worker.py so we know how to call it
+    funcs = [name for name in dir(worker) if callable(getattr(worker, name)) and not name.startswith("_")]
+    st.caption("worker.py functions found: " + ", ".join(funcs))
+
+    # Try common entry points
+    for entry in ("render", "run", "run_once", "main", "execute", "scan"):
+        if hasattr(worker, entry):
+            st.success(f"Calling worker.{entry}()")
+            try:
+                getattr(worker, entry)()
+            except Exception as e:
+                st.error(f"worker.{entry}() error: {e}")
+            break
+    else:
+        st.warning("worker.py has no known entry point (render / run / run_once / main / execute / scan).")
 
 elif page == "Telegram":
     st.title("Telegram")
