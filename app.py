@@ -776,72 +776,56 @@ elif page == "Worker":
 
     try:
         import worker
+        import inspect
     except Exception as e:
         st.error(f"Could not import worker.py: {e}")
         st.stop()
 
     st.success("worker.py loaded ✅")
 
-    # Check Telegram secrets availability
-    token = st.secrets.get("TELEGRAM_BOT_TOKEN", "")
-    chat_id = st.secrets.get("TELEGRAM_CHAT_ID", "")
-    st.write("Telegram token in Streamlit secrets:", "✅ present" if token else "❌ missing")
-    st.write("Telegram chat_id in Streamlit secrets:", "✅ present" if chat_id else "❌ missing")
+    # --- show exact signatures of key functions ---
+    for fname in ["scan_once", "monitor", "auto_execute", "send_telegram_alert", "load_state"]:
+        if hasattr(worker, fname):
+            fn = getattr(worker, fname)
+            try:
+                sig = str(inspect.signature(fn))
+            except Exception:
+                sig = "(?)"
+            st.code(f"{fname}{sig}")
+        else:
+            st.warning(f"{fname} NOT found in worker.py")
 
     st.divider()
 
+    # --- call with safe error handling ---
     c1, c2, c3 = st.columns(3)
+
     with c1:
         if st.button("▶ Scan once"):
             try:
                 with st.spinner("Scanning..."):
-                    worker.scan_once()
-                st.success("scan_once() completed")
+                    res = worker.scan_once()
+                st.success(f"scan_once completed → {res}")
             except Exception as e:
-                st.error(f"scan_once error: {e}")
+                st.error(f"scan_once error: {type(e).__name__}: {e}")
+
     with c2:
         if st.button("👁 Monitor"):
             try:
-                if hasattr(worker, "monitor"):
-                    with st.spinner("Monitoring..."):
-                        worker.monitor()
-                    st.success("monitor() completed")
-                else:
-                    st.warning("monitor() missing in worker.py")
+                with st.spinner("Monitoring..."):
+                    res = worker.monitor()
+                st.success(f"monitor completed → {res}")
             except Exception as e:
-                st.error(f"monitor error: {e}")
+                st.error(f"monitor error: {type(e).__name__}: {e}")
+
     with c3:
         if st.button("🤖 Auto Execute"):
             try:
-                if hasattr(worker, "auto_execute"):
-                    with st.spinner("Auto executing..."):
-                        worker.auto_execute()
-                    st.success("auto_execute() completed")
-                else:
-                    st.warning("auto_execute() missing in worker.py")
+                with st.spinner("Auto executing..."):
+                    res = worker.auto_execute()
+                st.success(f"auto_execute completed → {res}")
             except Exception as e:
-                st.error(f"auto_execute error: {e}")
-
-    st.divider()
-    if st.button("📨 Send test Telegram"):
-        try:
-            if hasattr(worker, "send_telegram_alert"):
-                worker.send_telegram_alert("Test alert from Destiny AI ✅")
-                st.success("Telegram send triggered. Check your Telegram.")
-            else:
-                st.warning("send_telegram_alert() missing")
-        except Exception as e:
-            st.error(f"Telegram error: {e}")
-
-    st.divider()
-    if st.button("🔄 Load worker state"):
-        try:
-            if hasattr(worker, "load_state"):
-                st.json(worker.load_state() or {})
-            else:
-                st.warning("load_state() missing")
-        except Exception as e:
-            st.error(f"load_state error: {e}")
+                st.error(f"auto_execute error: {type(e).__name__}: {e}")
 
 elif page == "Telegram":
     st.title("Telegram")
