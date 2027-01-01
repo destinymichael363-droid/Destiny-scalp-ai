@@ -177,7 +177,7 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
     if CORE_OK and analysis is not None:
         # P/D + HTF OB/BB + trendline only on 1H/4H
         if selected_tf in ("1H", "4H"):
-            if analysis.pd_high and analysis.pd_low and analysis.pd_eq:
+            if getattr(analysis, "pd_high", None) and getattr(analysis, "pd_low", None) and getattr(analysis, "pd_eq", None):
                 fig.add_hrect(y0=analysis.pd_eq, y1=analysis.pd_high,
                               fillcolor="rgba(242,54,69,0.12)",
                               line=dict(color="#F23645", width=1, dash="dot"),
@@ -190,7 +190,7 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
                               line=dict(color="orange", width=1.5),
                               row=1, col=1)
 
-            if analysis.htf_zones:
+            if getattr(analysis, "htf_zones", None):
                 for z in analysis.htf_zones:
                     if z.is_breaker:
                         color = "rgba(160,160,160,0.2)"
@@ -210,52 +210,57 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
                                        text=label, showarrow=False,
                                        font=dict(color=border, size=10),
                                        row=1, col=1)
-if analysis.trendline:
-    tl = analysis.trendline
-    x1_idx = tl["x1"]
-    x2_idx = tl["x2"]
-    if x1_idx < len(df) and x2_idx < len(df):
-        fig.add_shape(
-            type="line",
-            x0=df.index[x1_idx], y0=tl["y1"],
-            x1=df.index[x2_idx], y1=tl["y2"],
-            line=dict(color="#00C853" if tl["type"] == "bullish" else "#F23645", width=2),
-            row=1, col=1
-        )
+
+            if getattr(analysis, "trendline", None):
+                tl = analysis.trendline
+                x1_idx = tl.get("x1")
+                x2_idx = tl.get("x2")
+                if x1_idx is not None and x2_idx is not None and x1_idx < len(df) and x2_idx < len(df):
+                    fig.add_shape(
+                        type="line",
+                        x0=df.index[x1_idx], y0=tl["y1"],
+                        x1=df.index[x2_idx], y1=tl["y2"],
+                        line=dict(color="#00C853" if tl["type"] == "bullish" else "#F23645", width=2),
+                        row=1, col=1
+                    )
+
         # LTF levels + sweep labels + BOS lines + LTF OB + internal OB on 5M/15M
         if selected_tf in ("15M", "5M"):
-            if analysis.ltf_levels:
+            if getattr(analysis, "ltf_levels", None):
                 for lv in analysis.ltf_levels:
                     fig.add_hline(y=lv["price"],
                                   line=dict(color="#F23645" if lv["direction"] == 1 else "#089981",
                                             width=1, dash="dash"),
                                   row=1, col=1)
 
-if analysis.sweep_labels:
-    for s in analysis.sweep_labels:
-        if s["idx"] < len(df):
-            fig.add_annotation(
-                x=df.index[s["idx"]], y=s["price"],
-                text=s["type"], showarrow=True,
-                arrowhead=2,
-                arrowcolor="#F23645" if "BSL" in s["type"] else "#089981",
-                font=dict(color="white", size=10),
-                bgcolor="#F23645" if "BSL" in s["type"] else "#089981",
-                row=1, col=1
-            )
+            if getattr(analysis, "sweep_labels", None):
+                for s in analysis.sweep_labels:
+                    idx = s.get("idx")
+                    if idx is not None and idx < len(df):
+                        fig.add_annotation(
+                            x=df.index[idx], y=s["price"],
+                            text=s["type"], showarrow=True,
+                            arrowhead=2,
+                            arrowcolor="#F23645" if "BSL" in s["type"] else "#089981",
+                            font=dict(color="white", size=10),
+                            bgcolor="#F23645" if "BSL" in s["type"] else "#089981",
+                            row=1, col=1
+                        )
 
-if analysis.bos_lines:
-    for b in analysis.bos_lines:
-        if b["pivot_idx"] < len(df) and b["bos_idx"] < len(df):
-            fig.add_shape(
-                type="line",
-                x0=df.index[b["pivot_idx"]], x1=df.index[b["bos_idx"]],
-                y0=b["price"], y1=b["price"],
-                line=dict(color="#26a69a" if b["direction"] == 1 else "#ef5350", width=1.5),
-                row=1, col=1
-            )
+            if getattr(analysis, "bos_lines", None):
+                for b in analysis.bos_lines:
+                    p_idx = b.get("pivot_idx")
+                    b_idx = b.get("bos_idx")
+                    if p_idx is not None and b_idx is not None and p_idx < len(df) and b_idx < len(df):
+                        fig.add_shape(
+                            type="line",
+                            x0=df.index[p_idx], x1=df.index[b_idx],
+                            y0=b["price"], y1=b["price"],
+                            line=dict(color="#26a69a" if b["direction"] == 1 else "#ef5350", width=1.5),
+                            row=1, col=1
+                        )
 
-            if analysis.setup_15m:
+            if getattr(analysis, "setup_15m", None):
                 setup = analysis.setup_15m
                 box_height = abs(setup["ob_high"] - setup["ob_low"])
                 if box_height < (current_price * 0.002):
@@ -275,7 +280,7 @@ if analysis.bos_lines:
                                    showarrow=False, font=dict(color="#26a69a", size=11),
                                    row=1, col=1)
 
-            if analysis.internal_obs:
+            if getattr(analysis, "internal_obs", None):
                 for ob in analysis.internal_obs:
                     color = "rgba(38,166,154,0.18)" if ob["direction"] == 1 else "rgba(242,54,69,0.18)"
                     border = "#26a69a" if ob["direction"] == 1 else "#F23645"
@@ -300,6 +305,7 @@ if analysis.bos_lines:
     fig.update_yaxes(gridcolor="#1f2530", side="right", autorange=True, fixedrange=False)
 
     return fig
+
 # ============================================================
 # PAGE RENDERERS
 # ============================================================
@@ -339,16 +345,6 @@ def render_chart():
     frames = _cached_tf(st.session_state.symbol)
     analysis = analyze_market(st.session_state.symbol, frames)
     fig = build_chart(frames, st.session_state.symbol, selected_tf, lookback, analysis)
-    st.write("frames keys:", list(frames.keys()))
-    st.write("analysis.reason:", analysis.reason)
-    st.write("bias:", analysis.bias_4h)
-    st.write("pd_high/low/eq:", analysis.pd_high, analysis.pd_low, analysis.pd_eq)
-    st.write("htf_zones:", len(analysis.htf_zones) if analysis.htf_zones else 0)
-    st.write("ltf_levels:", len(analysis.ltf_levels) if analysis.ltf_levels else 0)
-    st.write("internal_obs:", len(analysis.internal_obs) if analysis.internal_obs else 0)
-    st.write("setup_15m:", analysis.setup_15m)
-    st.write("trendline:", analysis.trendline)
-
 
     st.plotly_chart(fig, use_container_width=True, config={
         "scrollZoom": True,
