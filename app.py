@@ -782,48 +782,66 @@ elif page == "Worker":
 
     st.success("worker.py loaded ✅")
 
-    col1, col2, col3 = st.columns(3)
-    with col1:
+    # Check Telegram secrets availability
+    token = st.secrets.get("TELEGRAM_BOT_TOKEN", "")
+    chat_id = st.secrets.get("TELEGRAM_CHAT_ID", "")
+    st.write("Telegram token in Streamlit secrets:", "✅ present" if token else "❌ missing")
+    st.write("Telegram chat_id in Streamlit secrets:", "✅ present" if chat_id else "❌ missing")
+
+    st.divider()
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
         if st.button("▶ Scan once"):
             try:
-                with st.spinner("Scanning market..."):
+                with st.spinner("Scanning..."):
                     worker.scan_once()
                 st.success("scan_once() completed")
             except Exception as e:
                 st.error(f"scan_once error: {e}")
-    with col2:
-        if st.button("👁 Monitor positions"):
+    with c2:
+        if st.button("👁 Monitor"):
             try:
-                with st.spinner("Monitoring open positions..."):
-                    worker.monitor()
-                st.success("monitor() completed")
+                if hasattr(worker, "monitor"):
+                    with st.spinner("Monitoring..."):
+                        worker.monitor()
+                    st.success("monitor() completed")
+                else:
+                    st.warning("monitor() missing in worker.py")
             except Exception as e:
                 st.error(f"monitor error: {e}")
-    with col3:
+    with c3:
         if st.button("🤖 Auto Execute"):
             try:
-                with st.spinner("Running auto_execute..."):
-                    worker.auto_execute()
-                st.success("auto_execute() completed")
+                if hasattr(worker, "auto_execute"):
+                    with st.spinner("Auto executing..."):
+                        worker.auto_execute()
+                    st.success("auto_execute() completed")
+                else:
+                    st.warning("auto_execute() missing in worker.py")
             except Exception as e:
                 st.error(f"auto_execute error: {e}")
 
     st.divider()
-    st.subheader("Telegram test")
-    if st.button("📨 Send test Telegram alert"):
+    if st.button("📨 Send test Telegram"):
         try:
-            worker.send_telegram_alert("Test alert from Destiny AI ✅")
-            st.success("send_telegram_alert() executed — check Telegram.")
+            if hasattr(worker, "send_telegram_alert"):
+                worker.send_telegram_alert("Test alert from Destiny AI ✅")
+                st.success("Telegram send triggered. Check your Telegram.")
+            else:
+                st.warning("send_telegram_alert() missing")
         except Exception as e:
-            st.error(f"send_telegram_alert error: {e}")
+            st.error(f"Telegram error: {e}")
 
     st.divider()
-    st.subheader("Worker state")
-    try:
-        state = worker.load_state() if hasattr(worker, "load_state") else None
-        st.json(state if state else {})
-    except Exception as e:
-        st.warning(f"Could not load state: {e}")
+    if st.button("🔄 Load worker state"):
+        try:
+            if hasattr(worker, "load_state"):
+                st.json(worker.load_state() or {})
+            else:
+                st.warning("load_state() missing")
+        except Exception as e:
+            st.error(f"load_state error: {e}")
 
 elif page == "Telegram":
     st.title("Telegram")
