@@ -789,21 +789,18 @@ elif page == "Signals":
 
 elif page == "Worker":
     st.title("Worker / Executor")
-
     try:
         import worker
     except Exception as e:
-        st.error(f"Could not import worker.py: {e}")
+        st.error(f"worker import failed: {e}")
         st.stop()
 
     st.success("worker.py loaded ✅")
 
-    # show traders discovered
     try:
-        traders = worker.discover_traders()
-        st.write("Active traders (virtual accounts):", traders or "⚠️ none — set AUTO_EXEC_USERS in secrets")
+        st.write("Traders:", worker.discover_traders() or "⚠️ none (set AUTO_EXEC_USERS)")
     except Exception as e:
-        st.warning(f"discover_traders error: {e}")
+        st.warning(f"discover_traders: {e}")
 
     if st.button("▶ Run full cycle (scan + monitor + execute)"):
         with st.spinner("Running scan_once..."):
@@ -812,39 +809,7 @@ elif page == "Worker":
                 st.success("Cycle completed ✅")
                 st.json(state)
             except Exception as e:
-                st.error(f"scan_once error: {type(e).__name__}: {e}")
-
-    st.divider()
-    if st.button("📨 Send test Telegram"):
-        try:
-            worker.send_telegram_alert(
-                os.getenv("TELEGRAM_TOKEN"),
-                os.getenv("TELEGRAM_CHAT_ID"),
-                "Test alert from Destiny AI ✅",
-            )
-            st.success("Telegram send triggered — check your Telegram.")
-        except Exception as e:
-            st.error(f"Telegram error: {e}")
-
-elif page == "Telegram":
-    st.title("Telegram")
-    try:
-        token = st.secrets.get("TELEGRAM_BOT_TOKEN", "")
-        chat_id = st.secrets.get("TELEGRAM_CHAT_ID", "")
-        if token and chat_id:
-            st.success("Telegram secrets loaded ✅")
-            if st.button("Send test message"):
-                r = requests.post(
-                    f"https://api.telegram.org/bot{token}/sendMessage",
-                    json={"chat_id": chat_id, "text": "Test from Destiny AI ✅"},
-                    timeout=10,
-                )
-                st.write(r.json())
-        else:
-            st.warning("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID in Streamlit secrets.")
-    except Exception as e:
-        st.error(f"Telegram error: {e}")
-
+                st.error(f"{type(e).__name__}: {e}")
 elif page == "Account":
     st.title("Virtual Account")
     try:
