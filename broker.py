@@ -230,8 +230,28 @@ def reset_account(username: str, starting_balance: float = 10000.0) -> Account:
 
 
 def list_accounts() -> list[str]:
+    names = set()
+
+    # Local files
     ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
-    names = []
     for p in ACCOUNTS_DIR.glob("account_*.json"):
-        names.append(p.stem.replace("account_", ""))
+        names.add(p.stem.replace("account_", ""))
+
+    # Supabase accounts
+    url = os.getenv("SUPABASE_URL", "").strip()
+    key = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+    if url and key:
+        try:
+            req = urllib.request.Request(
+                f"{url}/rest/v1/scalp_accounts?select=username",
+                headers={"apikey": key, "Authorization": f"Bearer {key}"},
+                method="GET",
+            )
+            rows = json.loads(urllib.request.urlopen(req, timeout=8).read())
+            for r in rows:
+                if r.get("username"):
+                    names.add(r["username"])
+        except Exception as e:
+            log.error(f"Supabase list_accounts failed: {e}")
+
     return sorted(names)
