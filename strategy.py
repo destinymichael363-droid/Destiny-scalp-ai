@@ -7,7 +7,7 @@ import pandas as pd
 
 from config import (
     SESSION_START_UTC, SESSION_END_UTC, USE_SESSION_FILTER,
-    SL_ATR_BUFFER, RR_TARGET
+    RR_TARGET
 )
 
 # =====================================================================
@@ -37,11 +37,6 @@ LTF_OB_RANGE_ATR = 0.35
 FVG_SIZE_ATR = 0.20
 FVG_VOLUME_RATIO = 1.5
 FVG_SEARCH_BARS = 24
-
-INTERNAL_OB_LOOKBACK = 12
-INTERNAL_DISP_BODY_ATR = 0.80
-INTERNAL_CLOSE_STRENGTH = 0.65
-INTERNAL_VOLUME_RATIO = 1.5
 
 OB_RETRACE_PCT = 20.0
 STOP_BUFFER_ATR = 0.10
@@ -89,6 +84,9 @@ class MarketAnalysis:
     setup_15m: dict | None = None
     signal: StrategySignal | None = None
     reason: str = ""
+    pd_high: float | None = None
+    pd_low: float | None = None
+    pd_eq: float | None = None
 
 
 # =====================================================================
@@ -150,50 +148,78 @@ def _eqh_eql_levels(df: pd.DataFrame) -> list[dict]:
 
 
 def _detect_sweep(df: pd.DataFrame, direction: int, levels: list[dict]) -> dict | None:
+    """
+    Sweep = wick beyond level and close back inside.
+    Breakout = close through the level -> level is deleted, no sweep.
+    """
     if not levels or len(df) < 2:
         return None
-    for i in range(len(df) - 1, max(1, len(df) - SWEEP_EXPIRY_BARS) - 1, -1):
+
+    active_levels = []
+    for i in range(len(df)):
         row = df.iloc[i]
         high = float(row["High"])
         low = float(row["Low"])
         close = float(row["Close"])
+
+        remaining = []
         for lv in levels:
             if lv["swept"]:
                 continue
-            if lv["direction"] == 1 and direction == -1:
-                if high > lv["price"] and close < lv["price"]:
+            if lv["direction"] == 1:
+                # BSL: close above -> breakout -> delete
+                if close > lv["price"]:
+                    continue
+                # BSL sweep for short
+                if high > lv["price"] and close < lv["price"] and direction == -1 and i >= len(df) - SWEEP_EXPIRY_BARS:
                     lv["swept"] = True
                     return {"bar": i, "price": lv["price"], "direction": 1, "type": "BSL"}
-            elif lv["direction"] == -1 and direction == 1:
-                if low < lv["price"] and close > lv["price"]:
+            else:
+                # SSL: close below -> breakout -> delete
+                if close < lv["price"]:
+                    continue
+                # SSL sweep for long
+                if low < lv["price"] and close > lv["price"] and direction == 1 and i >= len(df) - SWEEP_EXPIRY_BARS:
                     lv["swept"] = True
                     return {"bar": i, "price": lv["price"], "direction": -1, "type": "SSL"}
+            remaining.append(lv)
+        levels[:] = remaining
+
     return None
 
 
-def _detect_bos_after_sweep(df: pd.DataFrame, sweep_bar: int, direction: int) -> bool:
+def _detect_bos_after_sweep(df: pd.DataFrame, sweep_bar: int, direction: int) -> int | None:
+    """Return the BOS candle index (after sweep) if confirmed, else None."""
     if sweep_bar >= len(df) - 1:
-        return False
+        return None
     highs, lows = _find_pivots(df, LTF_PIVOT_SWING)
     if direction == -1:
         candidate_lows = [l for l in lows if l[0] > sweep_bar]
         if not candidate_lows:
-            return False
-        return float(df["Close"].iloc[-1]) < candidate_lows[-1][1]
+            return None
+        bos_level = candidate_lows[-1][1]
+        for i in range(sweep_bar + 1, len(df)):
+            if float(df["Close"].iloc[i]) < bos_level:
+                return i
     else:
         candidate_highs = [h for h in highs if h[0] > sweep_bar]
         if not candidate_highs:
-            return False
-        return float(df["Close"].iloc[-1]) > candidate_highs[-1][1]
+            return None
+        bos_level = candidate_highs[-1][1]
+        for i in range(sweep_bar + 1, len(df)):
+            if float(df["Close"].iloc[i]) > bos_level:
+                return i
+    return None
 
 
-def _displacement_ok(df: pd.DataFrame, direction: int) -> bool:
-    if len(df) < 2:
+def _displacement_ok_at(df: pd.DataFrame, idx: int, direction: int) -> bool:
+    if idx < 1 or idx >= len(df):
         return False
-    atr = _last_atr(df)
+    atr_series = _atr(df)
+    atr = float(atr_series.iloc[idx]) if pd.notna(atr_series.iloc[idx]) else 0.0
     if atr <= 0:
         return False
-    row = df.iloc[-1]
+    row = df.iloc[idx]
     body = float(row["Close"]) - float(row["Open"]) if direction == 1 else float(row["Open"]) - float(row["Close"])
     rng = float(row["High"]) - float(row["Low"])
     if rng <= 0 or body < atr * LTF_DISP_BODY_ATR:
@@ -202,11 +228,12 @@ def _displacement_ok(df: pd.DataFrame, direction: int) -> bool:
     return close_strength >= LTF_CLOSE_STRENGTH
 
 
-def _find_ob(df: pd.DataFrame, direction: int) -> dict | None:
-    if len(df) < LTF_OB_LOOKBACK:
+def _find_ob_before(df: pd.DataFrame, before_idx: int, direction: int) -> dict | None:
+    if before_idx < 1:
         return None
     atr_series = _atr(df)
-    for i in range(len(df) - 2, max(1, len(df) - LTF_OB_LOOKBACK) - 1, -1):
+    start = max(1, before_idx - LTF_OB_LOOKBACK)
+    for i in range(before_idx - 1, start - 1, -1):
         row = df.iloc[i]
         is_opposite = (direction == 1 and float(row["Close"]) < float(row["Open"])) or \
                       (direction == -1 and float(row["Close"]) > float(row["Open"]))
@@ -273,7 +300,7 @@ def detect_htf_zones(df_htf: pd.DataFrame) -> list[Zone]:
             body = close - open_
             rng = float(row["High"]) - float(row["Low"])
             if body >= atr_i * HTF_DISP_BODY_ATR and rng > 0 and (close - float(row["Low"])) / rng >= HTF_CLOSE_STRENGTH:
-                ob = _find_ob(df_htf.iloc[:i], 1)
+                ob = _find_ob_before(df_htf, i, 1)
                 if ob:
                     zones.append(Zone(low=ob["low"], high=ob["high"], kind="bullish_ob",
                                       direction=1, start_time=df_htf.index[ob["idx"]]))
@@ -282,7 +309,7 @@ def detect_htf_zones(df_htf: pd.DataFrame) -> list[Zone]:
             body = open_ - close
             rng = float(row["High"]) - float(row["Low"])
             if body >= atr_i * HTF_DISP_BODY_ATR and rng > 0 and (float(row["High"]) - close) / rng >= HTF_CLOSE_STRENGTH:
-                ob = _find_ob(df_htf.iloc[:i], -1)
+                ob = _find_ob_before(df_htf, i, -1)
                 if ob:
                     zones.append(Zone(low=ob["low"], high=ob["high"], kind="bearish_ob",
                                       direction=-1, start_time=df_htf.index[ob["idx"]]))
@@ -292,22 +319,22 @@ def detect_htf_zones(df_htf: pd.DataFrame) -> list[Zone]:
     return bull + bear
 
 
-def _pd_bias(df_htf: pd.DataFrame) -> int:
+def _pd_bias(df_htf: pd.DataFrame) -> tuple[int, float | None, float | None, float | None]:
     if df_htf.empty or len(df_htf) < PD_LOOKBACK:
-        return 0
+        return 0, None, None, None
     pd_high = float(df_htf["High"].rolling(PD_LOOKBACK).max().iloc[-1])
     pd_low = float(df_htf["Low"].rolling(PD_LOOKBACK).min().iloc[-1])
     if not (pd_high > pd_low):
-        return 0
+        return 0, None, None, None
     mid = (pd_high + pd_low) / 2.0
     price = float(df_htf["Close"].iloc[-1])
     atr = _last_atr(df_htf)
     band = atr * 0.1
     if price > mid + band:
-        return -1
+        return -1, pd_high, pd_low, mid
     if price < mid - band:
-        return 1
-    return 0
+        return 1, pd_high, pd_low, mid
+    return 0, pd_high, pd_low, mid
 
 
 # =====================================================================
@@ -322,11 +349,12 @@ def detect_ltf_setup(df_ltf: pd.DataFrame, direction: int) -> dict | None:
     sweep = _detect_sweep(df_ltf, direction, levels)
     if not sweep:
         return None
-    if not _detect_bos_after_sweep(df_ltf, sweep["bar"], direction):
+    bos_idx = _detect_bos_after_sweep(df_ltf, sweep["bar"], direction)
+    if bos_idx is None:
         return None
-    if not _displacement_ok(df_ltf, direction):
+    if not _displacement_ok_at(df_ltf, bos_idx, direction):
         return None
-    ob = _find_ob(df_ltf, direction)
+    ob = _find_ob_before(df_ltf, bos_idx, direction)
     if not ob:
         return None
     has_fvg = _fvg_overlaps(df_ltf, ob)
@@ -338,7 +366,8 @@ def detect_ltf_setup(df_ltf: pd.DataFrame, direction: int) -> dict | None:
         "atr": _last_atr(df_ltf),
         "sweep_bar": sweep["bar"],
         "sweep_price": sweep["price"],
-        "has_fvg": has_fvg
+        "has_fvg": has_fvg,
+        "bos_bar": bos_idx
     }
 
 
@@ -348,7 +377,6 @@ def detect_ltf_setup(df_ltf: pd.DataFrame, direction: int) -> dict | None:
 def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
     res = MarketAnalysis(symbol, frames)
 
-    # --- SAFE DataFrame selection (no `or` on DataFrame) ---
     df_htf = frames.get("1H")
     if df_htf is None or df_htf.empty:
         df_htf = frames.get("4H")
@@ -366,8 +394,11 @@ def analyze_market(symbol: str, frames: dict) -> MarketAnalysis:
         res.reason = "outside session"
         return res
 
-    bias = _pd_bias(df_htf)
+    bias, pd_high, pd_low, pd_eq = _pd_bias(df_htf)
     res.bias_4h = bias
+    res.pd_high = pd_high
+    res.pd_low = pd_low
+    res.pd_eq = pd_eq
     if bias == 0:
         res.reason = "HTF equilibrium"
         return res
