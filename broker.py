@@ -186,11 +186,11 @@ def close_position(username: str, position_id: str, close_price: float, reason: 
         save_account(username, acct)
 
         log.info(f"Closed {pos_to_close.symbol} {pos_to_close.side} | PnL: ${pnl:.2f} | Balance: ${acct.balance:.2f}")
+
+
+# ==================== VIRTUAL ACCOUNT GENERATOR / BALANCE MANAGER ====================
+
 def create_virtual_account(username: str, starting_balance: float = 10000.0) -> Account:
-    """
-    Creates a new virtual account with a custom starting balance.
-    If it already exists, returns the existing one untouched.
-    """
     ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
     path = _get_account_path(username)
 
@@ -204,9 +204,6 @@ def create_virtual_account(username: str, starting_balance: float = 10000.0) -> 
 
 
 def increase_balance(username: str, amount: float) -> Account:
-    """
-    Adds funds to both balance and starting_balance (so PnL % remains meaningful).
-    """
     with account_lock(username):
         acct = load_account(username)
         acct.balance += float(amount)
@@ -217,9 +214,6 @@ def increase_balance(username: str, amount: float) -> Account:
 
 
 def set_balance(username: str, new_balance: float) -> Account:
-    """
-    Sets the balance directly (for resets or manual adjustments).
-    """
     with account_lock(username):
         acct = load_account(username)
         acct.balance = float(new_balance)
@@ -228,9 +222,6 @@ def set_balance(username: str, new_balance: float) -> Account:
 
 
 def reset_account(username: str, starting_balance: float = 10000.0) -> Account:
-    """
-    Wipes positions, trade history, and resets balance to starting_balance.
-    """
     with account_lock(username):
         acct = Account(username=username, starting_balance=starting_balance, balance=starting_balance)
         save_account(username, acct)
