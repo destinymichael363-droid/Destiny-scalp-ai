@@ -212,13 +212,15 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
                                        row=1, col=1)
 
             if analysis.trendline:
-                tl = analysis.trendline
-                fig.add_shape(type="line",
-                              x0=df.index[tl["x1"]], y0=tl["y1"],
-                              x1=df.index[tl["x2"]], y1=tl["y2"],
-                              line=dict(color="#00C853" if tl["type"] == "bullish" else "#F23645", width=2),
-                              row=1, col=1)
-
+    tl = analysis.trendline
+    x1_idx = tl["x1"]
+    x2_idx = tl["x2"]
+    if x1_idx < len(df) and x2_idx < len(df):
+        fig.add_shape(type="line",
+                      x0=df.index[x1_idx], y0=tl["y1"],
+                      x1=df.index[x2_idx], y1=tl["y2"],
+                      line=dict(color="#00C853" if tl["type"] == "bullish" else "#F23645", width=2),
+                      row=1, col=1)
         # LTF levels + sweep labels + BOS lines + LTF OB + internal OB on 5M/15M
         if selected_tf in ("15M", "5M"):
             if analysis.ltf_levels:
@@ -229,22 +231,14 @@ def build_chart(frames: dict, symbol: str, selected_tf: str, lookback_bars: int,
                                   row=1, col=1)
 
             if analysis.sweep_labels:
-                for s in analysis.sweep_labels:
-                    fig.add_annotation(x=df.index[s["idx"]], y=s["price"],
-                                       text=s["type"], showarrow=True,
-                                       arrowhead=2, arrowcolor="#F23645" if "BSL" in s["type"] else "#089981",
-                                       font=dict(color="white", size=10),
-                                       bgcolor="#F23645" if "BSL" in s["type"] else "#089981",
-                                       row=1, col=1)
+    for s in analysis.sweep_labels:
+        if s["idx"] < len(df):
+            fig.add_annotation(...)
 
-            if analysis.bos_lines:
-                for b in analysis.bos_lines:
-                    fig.add_shape(type="line",
-                                  x0=df.index[b["pivot_idx"]], x1=df.index[b["bos_idx"]],
-                                  y0=b["price"], y1=b["price"],
-                                  line=dict(color="#26a69a" if b["direction"] == 1 else "#ef5350",
-                                            width=1.5),
-                                  row=1, col=1)
+if analysis.bos_lines:
+    for b in analysis.bos_lines:
+        if b["pivot_idx"] < len(df) and b["bos_idx"] < len(df):
+            fig.add_shape(...)
 
             if analysis.setup_15m:
                 setup = analysis.setup_15m
