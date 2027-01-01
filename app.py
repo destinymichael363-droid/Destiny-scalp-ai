@@ -4,7 +4,21 @@ import numpy as np
 import plotly.graph_objects as go
 import requests
 
-st.set_page_config(page_title="Destiny AI · Scalp", layout="wide")
+st.set_page_config(
+    page_title="Destiny AI · Scalp",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# --- Sidebar restored ---
+with st.sidebar:
+    st.header("Destiny AI · Scalp")
+    st.caption("Sidebar restored ✅")
+    st.divider()
+    st.write("Account")
+    st.write("Broker")
+    st.write("Telegram")
+    st.write("Settings")
 
 # ==================== UI ====================
 st.title("SCALP — Chart")
