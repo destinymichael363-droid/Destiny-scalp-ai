@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import time
+import threading
 import requests
 import urllib.request
 from datetime import datetime, timezone
@@ -17,6 +18,11 @@ from strategy import analyze_market
 
 log = logging.getLogger("worker")
 STATE_PATH = Path("data/scalp_state.json")
+
+# ---- Locks to prevent overlapping / duplicate execution ----
+_SCAN_LOCK = threading.Lock()
+_RECENT_EXECUTED: dict[str, float] = {}  # key -> unix ts
+_DUP_WINDOW_SEC = 300  # 5 minutes dedupe window
 
 
 def _utc_now_str() -> str:
@@ -81,9 +87,24 @@ def send_telegram_alert(token, chat_id, message):
         pass
 
 
+def _signal_key(signal) -> str:
+    try:
+        return f"{signal.symbol}|{signal.direction}|{round(float(signal.entry), 4)}|{signal.bar_time}"
+    except Exception:
+        return f"{getattr(signal, 'symbol', '?')}|{getattr(signal, 'direction', '?')}"
+
+
 def auto_execute(signal, traders: list[str], state: dict) -> str:
     if not traders:
         return "no_trader"
+
+    key = _signal_key(signal)
+    now = time.time()
+    last = _RECENT_EXECUTED.get(key)
+    if last and (now - last) < _DUP_WINDOW_SEC:
+        log.info(f"Duplicate signal blocked in-memory: {key}")
+        return "duplicate_blocked"
+
     executed = []
 
     entry_bar_ts = ""
@@ -124,14 +145,13 @@ def auto_execute(signal, traders: list[str], state: dict) -> str:
         except Exception:
             log.exception("Exec failed for %s", user)
 
-    return f"executed ({', '.join(executed)})" if executed else "blocked"
+    if executed:
+        _RECENT_EXECUTED[key] = now
+        return f"executed ({', '.join(executed)})"
+    return "blocked"
 
 
 def monitor(traders: list[str], price_bars: dict[str, pd.DataFrame]) -> None:
-    """
-    Checks SL/TP/breakeven using the last COMPLETED bar's High/Low,
-    and skips the entry bar itself so a fresh position isn't closed in the same cycle.
-    """
     for user in traders:
         try:
             with account_lock(user):
@@ -153,12 +173,10 @@ def monitor(traders: list[str], price_bars: dict[str, pd.DataFrame]) -> None:
 
                     high = float(last_bar["High"])
                     low = float(last_bar["Low"])
-
                     risk_distance = abs(pos.entry_price - pos.stop_loss)
                     if risk_distance <= 0:
                         continue
 
-                    # -------- LONG --------
                     if pos.side == "LONG":
                         if high >= pos.take_profit:
                             close_position(user, pos.id, pos.take_profit, "TP")
@@ -168,7 +186,6 @@ def monitor(traders: list[str], price_bars: dict[str, pd.DataFrame]) -> None:
                                 f"✅ CLOSED {pos.symbol} LONG - TP HIT!",
                             )
                             continue
-
                         if low <= pos.stop_loss:
                             close_position(user, pos.id, pos.stop_loss, "SL")
                             send_telegram_alert(
@@ -177,7 +194,6 @@ def monitor(traders: list[str], price_bars: dict[str, pd.DataFrame]) -> None:
                                 f"❌ CLOSED {pos.symbol} LONG - SL HIT!",
                             )
                             continue
-
                         if not pos.at_breakeven and high >= pos.entry_price + risk_distance:
                             pos.stop_loss = pos.entry_price
                             pos.at_breakeven = True
@@ -188,7 +204,6 @@ def monitor(traders: list[str], price_bars: dict[str, pd.DataFrame]) -> None:
                                 f"🛡️ {pos.symbol} LONG: SL moved to Breakeven (1:1 Hit)",
                             )
 
-                    # -------- SHORT --------
                     elif pos.side == "SHORT":
                         if low <= pos.take_profit:
                             close_position(user, pos.id, pos.take_profit, "TP")
@@ -198,7 +213,6 @@ def monitor(traders: list[str], price_bars: dict[str, pd.DataFrame]) -> None:
                                 f"✅ CLOSED {pos.symbol} SHORT - TP HIT!",
                             )
                             continue
-
                         if high >= pos.stop_loss:
                             close_position(user, pos.id, pos.stop_loss, "SL")
                             send_telegram_alert(
@@ -207,7 +221,6 @@ def monitor(traders: list[str], price_bars: dict[str, pd.DataFrame]) -> None:
                                 f"❌ CLOSED {pos.symbol} SHORT - SL HIT!",
                             )
                             continue
-
                         if not pos.at_breakeven and low <= pos.entry_price - risk_distance:
                             pos.stop_loss = pos.entry_price
                             pos.at_breakeven = True
@@ -222,83 +235,98 @@ def monitor(traders: list[str], price_bars: dict[str, pd.DataFrame]) -> None:
 
 
 def scan_once() -> dict:
-    state = load_state()
-    state["status"] = "running"
-    state["cycle_count"] = state.get("cycle_count", 0) + 1
-    state["last_scan_utc"] = _utc_now_str()
+    if not _SCAN_LOCK.acquire(blocking=False):
+        log.warning("scan_once already running — skipping duplicate call")
+        return load_state()
 
-    signals = state.get("signals", [])
-    scanned = []
-    warnings = []
-    price_bars = {}
-    traders = discover_traders()
-
-    from data_loader import fetch_all_timeframes_batch
     try:
-        batch_frames = fetch_all_timeframes_batch()
-    except Exception as e:
-        log.error(f"Batch fetch completely failed: {e}")
-        batch_frames = {}
+        state = load_state()
+        state["status"] = "running"
+        state["cycle_count"] = state.get("cycle_count", 0) + 1
+        state["last_scan_utc"] = _utc_now_str()
 
-    for name, symbol in WATCHLIST:
+        signals = state.get("signals", [])
+        scanned = []
+        warnings = []
+        price_bars = {}
+        traders = discover_traders()
+
+        from data_loader import fetch_all_timeframes_batch
         try:
-            log.info("[%s] processing...", symbol)
-            frames = batch_frames.get(symbol, {})
-
-            missing = [tf for tf, df in frames.items() if df is None or df.empty]
-            if missing:
-                warnings.append(f"{name}: missing {', '.join(missing)}")
-                continue
-
-            price_bars[symbol] = frames["15M"]
-            analysis = analyze_market(symbol, frames)
-            scanned.append(f"{symbol} @ {frames['15M'].index[-1]} | {analysis.reason}")
-
-            if analysis.signal:
-                status = auto_execute(analysis.signal, traders, state)
-                sig_key = (
-                    symbol,
-                    analysis.signal.direction,
-                    round(float(analysis.signal.entry), 4),
-                    str(analysis.signal.bar_time),
-                )
-                existing_keys = {
-                    (
-                        s["symbol"],
-                        s["direction"],
-                        round(float(s["entry"]), 4),
-                        str(s["time"]),
-                    )
-                    for s in signals
-                }
-                if sig_key not in existing_keys:
-                    signals.append({
-                        "symbol": symbol,
-                        "direction": analysis.signal.direction,
-                        "entry": analysis.signal.entry,
-                        "sl": analysis.signal.stop_loss,
-                        "tp": analysis.signal.take_profit,
-                        "reason": analysis.signal.reason,
-                        "time": analysis.signal.bar_time,
-                        "status": status,
-                    })
-                log.info("[%s] SIGNAL %s | %s", symbol, analysis.signal.direction, status)
-            else:
-                if analysis.reason not in (
-                    "outside session", "1H neutral", "no 15M setup (sweep/BOS/OB/Mitigation)"
-                ):
-                    warnings.append(f"{name}: {analysis.reason}")
+            batch_frames = fetch_all_timeframes_batch()
         except Exception as e:
-            log.exception("Scan failed for %s", symbol)
-            warnings.append(f"{name}: {e}")
+            log.error(f"Batch fetch completely failed: {e}")
+            batch_frames = {}
 
-    monitor(traders, price_bars)
+        executed_this_cycle = set()
 
-    state["scanned"] = scanned
-    state["warnings"] = warnings
-    state["signals"] = signals[-MAX_SIGNALS:]
-    save_state(state)
-    return state
+        for name, symbol in WATCHLIST:
+            try:
+                log.info("[%s] processing...", symbol)
+                frames = batch_frames.get(symbol, {})
+
+                missing = [tf for tf, df in frames.items() if df is None or df.empty]
+                if missing:
+                    warnings.append(f"{name}: missing {', '.join(missing)}")
+                    continue
+
+                price_bars[symbol] = frames["15M"]
+                analysis = analyze_market(symbol, frames)
+                scanned.append(f"{symbol} @ {frames['15M'].index[-1]} | {analysis.reason}")
+
+                if analysis.signal:
+                    if symbol in executed_this_cycle:
+                        log.info("[%s] duplicate symbol in same cycle skipped", symbol)
+                        continue
+
+                    status = auto_execute(analysis.signal, traders, state)
+                    executed_this_cycle.add(symbol)
+
+                    sig_key = (
+                        symbol,
+                        analysis.signal.direction,
+                        round(float(analysis.signal.entry), 4),
+                        str(analysis.signal.bar_time),
+                    )
+                    existing_keys = {
+                        (
+                            s["symbol"],
+                            s["direction"],
+                            round(float(s["entry"]), 4),
+                            str(s["time"]),
+                        )
+                        for s in signals
+                    }
+                    if sig_key not in existing_keys:
+                        signals.append({
+                            "symbol": symbol,
+                            "direction": analysis.signal.direction,
+                            "entry": analysis.signal.entry,
+                            "sl": analysis.signal.stop_loss,
+                            "tp": analysis.signal.take_profit,
+                            "reason": analysis.signal.reason,
+                            "time": analysis.signal.bar_time,
+                            "status": status,
+                        })
+                    log.info("[%s] SIGNAL %s | %s", symbol, analysis.signal.direction, status)
+                else:
+                    if analysis.reason not in (
+                        "outside session", "1H neutral", "no 15M setup (sweep/BOS/OB/Mitigation)"
+                    ):
+                        warnings.append(f"{name}: {analysis.reason}")
+            except Exception as e:
+                log.exception("Scan failed for %s", symbol)
+                warnings.append(f"{name}: {e}")
+
+        monitor(traders, price_bars)
+
+        state["scanned"] = scanned
+        state["warnings"] = warnings
+        state["signals"] = signals[-MAX_SIGNALS:]
+        save_state(state)
+        return state
+    finally:
+        _SCAN_LOCK.release()
 
 
 def run_forever() -> None:
